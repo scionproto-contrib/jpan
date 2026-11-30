@@ -174,6 +174,10 @@ public class MockSnapService implements AutoCloseable {
   private volatile boolean advertiseSnapTunControlAddress;
   private final AtomicInteger registerIdentityCallCount = new AtomicInteger();
   private final AtomicInteger handshakeInitCount = new AtomicInteger();
+  // WireGuard keepalives (data packets with empty plaintext) received from the client. Like a real
+  // SNAP data plane, the mock consumes these instead of relaying them.
+  private final AtomicInteger keepaliveCount = new AtomicInteger();
+  private volatile InetSocketAddress clientAddress;
 
   private MockSnapService(int httpPort, String expectedToken) throws IOException {
     SecureRandom rng = new SecureRandom();
@@ -207,12 +211,28 @@ public class MockSnapService implements AutoCloseable {
   /**
    * Makes {@code GetSnapDataPlaneAddress} advertise this mock's own control URL as the {@code
    * snap_tun_control_address}, so a client's {@link SnapTunnel} builds a tun-control {@code
-   * SnapControlClient} and calls {@code registerSnapTunIdentity()} against this same mock (handled
-   * by {@link #handleRegisterIdentity}) during its handshake. Must be called before the client
-   * resolves the dataplane address.
+   * SnapControlClient} and calls {@code registerSnapTunIdentity()} against this same mock during
+   * its handshake. Must be called before the client resolves the dataplane address.
    */
   public void enableSnapTunControlAddress() {
     this.advertiseSnapTunControlAddress = true;
+  }
+
+  /** Number of WireGuard keepalives (empty data packets) received from the client. */
+  public int getKeepaliveCount() {
+    return keepaliveCount.get();
+  }
+
+  /**
+   * Test hook: sends a WireGuard keepalive (an encrypted data packet with empty plaintext) to the
+   * client that last completed a handshake.
+   */
+  public synchronized void sendKeepaliveToClient() throws IOException {
+    InetSocketAddress to = clientAddress;
+    if (to == null || serverSendKey == null) {
+      throw new IllegalStateException("no client has completed a handshake");
+    }
+    dataplaneChannel.send(ByteBuffer.wrap(buildDataReply(new byte[0])), to);
   }
 
   /** Number of times a client has called {@code RegisterSnapTunIdentity} on this mock. */
@@ -279,6 +299,7 @@ public class MockSnapService implements AutoCloseable {
             handshakeInitCount.incrementAndGet();
             byte[] response = processHandshakeInit(packet);
             if (response != null) {
+              clientAddress = sender;
               dataplaneChannel.send(ByteBuffer.wrap(response), sender);
               log.debug("Sent SNAP handshake response to {}", sender);
             }
@@ -415,6 +436,10 @@ public class MockSnapService implements AutoCloseable {
     try {
       byte[] plaintext =
           aeadOpen(serverRecvKey, counter, ciphertext, new byte[0], ciphertext.length - 16);
+      if (plaintext.length == 0) {
+        keepaliveCount.incrementAndGet();
+        return null;
+      }
       remoteChannel.send(ByteBuffer.wrap(plaintext), remoteAddress);
       byte[] echoed = awaitReplyFromNetwork(2000);
       if (echoed == null) {
@@ -451,7 +476,7 @@ public class MockSnapService implements AutoCloseable {
     return null;
   }
 
-  private byte[] buildDataReply(byte[] plaintext) {
+  private synchronized byte[] buildDataReply(byte[] plaintext) {
     try {
       byte[] ciphertext = aeadSeal(serverSendKey, echoCounter, plaintext, new byte[0]);
       ByteBuffer out = ByteBuffer.allocate(16 + ciphertext.length).order(ByteOrder.LITTLE_ENDIAN);
@@ -463,7 +488,7 @@ public class MockSnapService implements AutoCloseable {
       return out.array();
     } catch (InvalidCipherTextException e) {
       log.error("MockSnapService: crypto error building data reply", e);
-      return null;
+      throw new IllegalStateException("MockSnapService: crypto error building data reply", e);
     }
   }
 
