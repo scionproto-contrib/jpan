@@ -33,6 +33,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -348,6 +350,74 @@ class SnapTunnelTest {
       assertEquals(sent.length, buffer.position());
     } finally {
       session.close();
+    }
+  }
+
+  @Test
+  void keepalive_renewsExpiredSession_withoutApplicationTraffic() throws IOException {
+    // A receive-only application never calls sendPacket(), so the keepalive timer must renew the
+    // session. Otherwise it keeps sending keepalives with keys the data plane rejects after 180 s.
+    SnapTunnel session = newSession();
+    AtomicLong now = new AtomicLong(1_000_000_000L);
+    session.setNanoClock(now::get);
+    session.setKeepaliveInterval(50);
+    try {
+      session.ensureConnected();
+      assertEquals(1, mockSnapService.getHandshakeInitCount());
+
+      now.addAndGet(SnapTunnel.REKEY_AFTER_NANOS);
+      waitFor(() -> mockSnapService.getHandshakeInitCount() >= 2, 2000, "session renewal");
+      assertEquals(2, mockSnapService.getHandshakeCount());
+
+      // Keepalives continue with the new session: the mock only knows the new keys.
+      int keepalives = mockSnapService.getKeepaliveCount();
+      now.addAndGet(TimeUnit.MILLISECONDS.toNanos(50));
+      waitForKeepalives(keepalives + 1, 2000);
+    } finally {
+      session.close();
+    }
+  }
+
+  @Test
+  void keepalive_renewsExpiredSession_whileReceivePacketBlocks() throws Exception {
+    // receivePacket() calls ensureConnected() only once, before it blocks. The session must still
+    // be renewed, and the blocked receive must get data of the new session.
+    SnapTunnel session = newSession();
+    AtomicLong now = new AtomicLong(1_000_000_000L);
+    session.setNanoClock(now::get);
+    session.setKeepaliveInterval(50);
+    session.configureBlocking(true);
+    session.ensureConnected();
+
+    ExecutorService pool = Executors.newSingleThreadExecutor();
+    try {
+      ByteBuffer buffer = ByteBuffer.allocate(1024);
+      Future<InetSocketAddress> future = pool.submit(() -> session.receivePacket(buffer));
+      Thread.sleep(100); // let it actually enter the blocking wait
+
+      now.addAndGet(SnapTunnel.REKEY_AFTER_NANOS);
+      waitFor(() -> mockSnapService.getHandshakeCount() >= 2, 2000, "session renewal");
+
+      byte[] payload = {4, 5, 6};
+      mockSnapService.sendToClient(mockSnapService.encryptForClient(payload));
+      assertNotNull(future.get(5, TimeUnit.SECONDS));
+      buffer.flip();
+      byte[] received = new byte[buffer.remaining()];
+      buffer.get(received);
+      assertArrayEquals(payload, received);
+    } finally {
+      pool.shutdownNow();
+      session.close();
+    }
+  }
+
+  private static void waitFor(BooleanSupplier condition, long timeoutMillis, String what) {
+    long deadline = System.currentTimeMillis() + timeoutMillis;
+    while (!condition.getAsBoolean()) {
+      if (System.currentTimeMillis() > deadline) {
+        throw new AssertionError("timed out waiting for " + what);
+      }
+      TestUtil.sleep(10);
     }
   }
 

@@ -229,6 +229,9 @@ TODO Snap
 - SNAP: re-handshake no longer races with a concurrent receive, no longer drops
   queued data packets, and keeps the previous session for in-flight packets.
   [#320](https://github.com/scionproto-contrib/jpan/pull/320)
+- SNAP: the keepalive timer now renews an expired session. Before, a receive-only channel kept
+  sending keepalives with expired keys and stopped working after 180 seconds.
+  [#TBD](https://github.com/scionproto-contrib/jpan/pull/TBD)
 
 
 ## [0.8.2] - 2026-11-17

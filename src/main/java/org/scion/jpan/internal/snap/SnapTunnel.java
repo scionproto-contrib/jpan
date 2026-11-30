@@ -608,21 +608,31 @@ public class SnapTunnel {
     try {
       nextDelayNanos = sendKeepaliveIfIdle();
     } catch (IOException | RuntimeException e) {
-      log.debug("SNAP keepalive failed: {}", e.toString());
+      // Includes a failed session renewal; the next tick tries again.
+      log.warn("SNAP keepalive failed: {}", e.toString());
     }
     scheduleKeepalive(nextDelayNanos);
   }
 
   /**
-   * Sends a WireGuard keepalive (data packet with empty plaintext) if nothing was sent for one
-   * keepalive interval. Like WireGuard's persistent keepalive, any outgoing packet resets the idle
-   * time.
+   * Renews the session if it is due for rekey, otherwise sends a WireGuard keepalive (data packet
+   * with empty plaintext) if nothing was sent for one keepalive interval. Like WireGuard's
+   * persistent keepalive, any outgoing packet resets the idle time.
    *
    * @return nanoseconds until the next check
    */
   private synchronized long sendKeepaliveIfIdle() throws IOException {
     long intervalNanos = keepaliveIntervalNanos;
-    if (current == null) {
+    Session session = current;
+    if (session == null) {
+      return intervalNanos;
+    }
+    if (nanoClock.getAsLong() - session.establishedAtNanos >= REKEY_AFTER_NANOS) {
+      // Only sendPacket() and the start of receivePacket() call ensureConnected(). A receive-only
+      // application, e.g. one blocked in receivePacket(), never does, so without this the session
+      // would expire and the keepalives would be sent with keys the data plane rejects. The
+      // handshake init counts as outgoing traffic, so no keepalive is needed afterwards.
+      ensureConnected();
       return intervalNanos;
     }
     long idleNanos = nanoClock.getAsLong() - lastSendNanos;
