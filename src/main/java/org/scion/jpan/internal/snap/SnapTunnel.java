@@ -618,12 +618,13 @@ public class SnapTunnel {
       }
       log.debug("SNAP receivePacket: decrypted {} bytes of SCION payload", scion.length);
       if (scion.length > buffer.remaining()) {
-        throw new ScionRuntimeException(
-            "SNAP packet ("
-                + scion.length
-                + " bytes) does not fit into the receive buffer ("
-                + buffer.remaining()
-                + " bytes remaining)");
+        // Drop the packet, like the Rust client does. Throwing here would let any remote sender
+        // abort receive() with an oversized packet. A truncated SCION packet would be useless.
+        log.debug(
+            "SNAP receivePacket: dropping packet of {} bytes, receive buffer has only {} bytes",
+            scion.length,
+            buffer.remaining());
+        continue;
       }
       buffer.put(scion);
       return srcAddress;

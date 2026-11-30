@@ -213,6 +213,9 @@ TODO Snap
   [#312](https://github.com/scionproto-contrib/jpan/pull/312)
 - Avoid border router check when using SNAP mode, in SNAP we don't have a list of border routers.
   [#313](https://github.com/scionproto-contrib/jpan/pull/313)
+- SNAP: drop received packets that are larger than the receive buffer instead of throwing
+  `ScionRuntimeException` from `receive()`.
+  [#TBD](https://github.com/scionproto-contrib/jpan/pull/TBD)
 - Drop packet if it has an invalid border router ID.
   [#314](https://github.com/scionproto-contrib/jpan/pull/314)
 - Hardened validation of malformed packets.
