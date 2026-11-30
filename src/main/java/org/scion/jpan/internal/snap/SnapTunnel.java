@@ -334,7 +334,7 @@ public class SnapTunnel {
       }
 
       underlay.send(ByteBuffer.wrap(initPacket), firstHop);
-      lastSendNanos = System.nanoTime();
+      lastSendNanos = nanoClock.getAsLong();
 
       // The send above implicitly binds an unbound channel -- this is the first point where a
       // caller-supplied (or platform-default-opened) channel's actually resolved address family is
@@ -351,11 +351,11 @@ public class SnapTunnel {
 
       ByteBuffer recv = ByteBuffer.allocate(4096);
       WireGuardPacket.HandshakeResponse response;
-      long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+      long deadlineNanos = nanoClock.getAsLong() + TimeUnit.SECONDS.toNanos(5);
       while (true) {
         InetSocketAddress src = (InetSocketAddress) underlay.receive(recv);
         if (src == null) {
-          long remainingNanos = deadlineNanos - System.nanoTime();
+          long remainingNanos = deadlineNanos - nanoClock.getAsLong();
           if (remainingNanos <= 0) {
             throw new IOException("timed out waiting for SNAP handshake response");
           }
@@ -480,13 +480,13 @@ public class SnapTunnel {
     if (!established) {
       return intervalNanos;
     }
-    long idleNanos = System.nanoTime() - lastSendNanos;
+    long idleNanos = nanoClock.getAsLong() - lastSendNanos;
     if (idleNanos < intervalNanos) {
       return intervalNanos - idleNanos;
     }
     log.debug("SNAP sending keepalive to {}", firstHop);
     underlay.send(ByteBuffer.wrap(encrypt(new byte[0])), firstHop);
-    lastSendNanos = System.nanoTime();
+    lastSendNanos = nanoClock.getAsLong();
     return intervalNanos;
   }
 
@@ -553,7 +553,7 @@ public class SnapTunnel {
         underlay.getLocalAddress());
     int sent = underlay.send(ByteBuffer.wrap(wg), firstHop);
     if (sent > 0) {
-      lastSendNanos = System.nanoTime();
+      lastSendNanos = nanoClock.getAsLong();
     }
     // underlay is non-blocking, so send() is all-or-nothing: either the whole encrypted
     // datagram went out (sent == wg.length) or none of it did (sent == 0). Report the SCION-level

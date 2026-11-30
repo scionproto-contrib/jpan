@@ -223,7 +223,7 @@ TODO Snap
   [#317](https://github.com/scionproto-contrib/jpan/pull/317)
 - SNAP: send WireGuard keepalives (every 10s when idle) so NAT mappings of receive-only
   channels stay open; incoming keepalives are no longer delivered as empty packets.
-  [#TBD](https://github.com/scionproto-contrib/jpan/pull/TBD)
+  [#318](https://github.com/scionproto-contrib/jpan/pull/318)
 
 
 ## [0.8.2] - 2026-11-17

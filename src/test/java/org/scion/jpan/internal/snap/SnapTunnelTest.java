@@ -199,7 +199,7 @@ class SnapTunnelTest {
 
       // Give the background thread a moment to actually enter the blocking wait before triggering
       // the handshake + send (which the mock echoes back) from this thread.
-      Thread.sleep(100);
+      TestUtil.sleep(100);
       byte[] sent = {7, 7, 7};
       session.sendPacket(sent);
 
@@ -228,7 +228,7 @@ class SnapTunnelTest {
     try {
       ByteBuffer buffer = ByteBuffer.allocate(1024);
       Future<InetSocketAddress> future = pool.submit(() -> session.receivePacket(buffer));
-      Thread.sleep(100); // let it actually enter the blocking wait
+      TestUtil.sleep(100); // let it actually enter the blocking wait
 
       long startNanos = System.nanoTime();
       session.sendPacket(new byte[] {4, 5, 6});
@@ -248,7 +248,7 @@ class SnapTunnelTest {
   }
 
   @Test
-  void receivePacket_blockingMode_closeUnblocksImmediately() throws Exception {
+  void receivePacket_blockingMode_closeUnblocksImmediately() {
     SnapTunnel session = newSession();
     session.configureBlocking(true);
     session.ensureConnected(); // establish first so the background call goes straight into the wait
@@ -257,7 +257,7 @@ class SnapTunnelTest {
     try {
       ByteBuffer buffer = ByteBuffer.allocate(1024);
       Future<InetSocketAddress> future = pool.submit(() -> session.receivePacket(buffer));
-      Thread.sleep(100); // let the background thread actually enter the blocking wait
+      TestUtil.sleep(100); // let the background thread actually enter the blocking wait
 
       session.close();
 

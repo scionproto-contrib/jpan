@@ -211,9 +211,8 @@ public class MockSnapService implements AutoCloseable {
   /**
    * Makes {@code GetSnapDataPlaneAddress} advertise this mock's own control URL as the {@code
    * snap_tun_control_address}, so a client's {@link SnapTunnel} builds a tun-control {@code
-   * SnapControlClient} and calls {@code registerSnapTunIdentity()} against this same mock (handled
-   * by {@link #handleRegisterIdentity}) during its handshake. Must be called before the client
-   * resolves the dataplane address.
+   * SnapControlClient} and calls {@code registerSnapTunIdentity()} against this same mock during
+   * its handshake. Must be called before the client resolves the dataplane address.
    */
   public void enableSnapTunControlAddress() {
     this.advertiseSnapTunControlAddress = true;
@@ -489,7 +488,7 @@ public class MockSnapService implements AutoCloseable {
       return out.array();
     } catch (InvalidCipherTextException e) {
       log.error("MockSnapService: crypto error building data reply", e);
-      return null;
+      throw new IllegalStateException("MockSnapService: crypto error building data reply", e);
     }
   }
 
