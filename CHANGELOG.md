@@ -231,7 +231,7 @@ TODO Snap
   [#320](https://github.com/scionproto-contrib/jpan/pull/320)
 - SNAP: the keepalive timer now renews an expired session. Before, a receive-only channel kept
   sending keepalives with expired keys and stopped working after 180 seconds.
-  [#TBD](https://github.com/scionproto-contrib/jpan/pull/TBD)
+  [#321](https://github.com/scionproto-contrib/jpan/pull/321)
 
 
 ## [0.8.2] - 2026-11-17
