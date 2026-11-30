@@ -27,6 +27,8 @@ import java.nio.channels.Selector;
 import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
+
 import org.bouncycastle.crypto.InvalidCipherTextException;
 import org.bouncycastle.crypto.digests.Blake2sDigest;
 import org.bouncycastle.crypto.macs.HMac;
@@ -146,7 +148,7 @@ public class SnapTunnel {
   private boolean established;
   private long establishedAtNanos;
   // Time source for session expiry; replaceable in tests.
-  private java.util.function.LongSupplier nanoClock = System::nanoTime;
+  private LongSupplier nanoClock = System::nanoTime;
   private InetSocketAddress localTunnelAddress;
 
   // Emulated blocking mode for receivePacket() -- see configureBlocking(). The real underlay

@@ -213,16 +213,14 @@ TODO Snap
   [#312](https://github.com/scionproto-contrib/jpan/pull/312)
 - Avoid border router check when using SNAP mode, in SNAP we don't have a list of border routers.
   [#313](https://github.com/scionproto-contrib/jpan/pull/313)
-- SNAP: renew the tunnel session after 120 seconds. The expiry check compared seconds with
-  nanoseconds, so the session was never renewed and stopped working after the data plane's
-  180-second limit.
-  [#TBD](https://github.com/scionproto-contrib/jpan/pull/TBD)
 - Drop packet if it has an invalid border router ID.
   [#314](https://github.com/scionproto-contrib/jpan/pull/314)
 - Hardened validation of malformed packets.
   [#315](https://github.com/scionproto-contrib/jpan/pull/315)
 - Hardened SCMP responder against malformed packets.
   [#316](https://github.com/scionproto-contrib/jpan/pull/316)
+- SNAP: Fix sec/nanosec compare and renew the tunnel session after 120 seconds.
+  [#317](https://github.com/scionproto-contrib/jpan/pull/317)
 
 
 ## [0.8.2] - 2026-11-17
