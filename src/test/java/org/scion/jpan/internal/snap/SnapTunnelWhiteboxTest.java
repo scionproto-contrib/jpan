@@ -23,6 +23,7 @@ import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.channels.DatagramChannel;
+import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -58,6 +59,44 @@ class SnapTunnelWhiteboxTest {
   private SnapTunnel newSession() {
     return new SnapTunnel(
         null, mockSnapService.getDataplaneAddress(), mockSnapService.getStaticPublicKey(), null);
+  }
+
+  // -------------------------------------------------------------------------
+  // ensureConnected(): session renewal
+  // -------------------------------------------------------------------------
+
+  @Test
+  void ensureConnected_renewsSessionAfterRekeyTime() throws Exception {
+    SnapTunnel session = newSession();
+    AtomicLong now = new AtomicLong(1_000_000_000L);
+    session.setNanoClock(now::get);
+    try {
+      session.ensureConnected();
+      assertEquals(1, mockSnapService.getHandshakeInitCount());
+
+      // Just before the rekey time: the session is reused.
+      now.addAndGet(SnapTunnel.REKEY_AFTER_NANOS - 1);
+      session.ensureConnected();
+      assertEquals(1, mockSnapService.getHandshakeInitCount());
+
+      // Rekey time reached: a new handshake must be performed.
+      now.addAndGet(1);
+      session.ensureConnected();
+      assertEquals(2, mockSnapService.getHandshakeInitCount());
+
+      // The renewed session works: the mock echoes the packet back.
+      byte[] sent = {1, 2, 3, 4};
+      session.sendPacket(sent);
+      session.configureBlocking(true);
+      ByteBuffer buffer = ByteBuffer.allocate(100);
+      assertNotNull(session.receivePacket(buffer));
+      buffer.flip();
+      byte[] received = new byte[buffer.remaining()];
+      buffer.get(received);
+      assertArrayEquals(sent, received);
+    } finally {
+      session.close();
+    }
   }
 
   // -------------------------------------------------------------------------

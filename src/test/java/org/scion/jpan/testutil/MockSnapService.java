@@ -173,6 +173,7 @@ public class MockSnapService implements AutoCloseable {
   // registerSnapTunIdentity() -- matching real deployments where that address is optional.
   private volatile boolean advertiseSnapTunControlAddress;
   private final AtomicInteger registerIdentityCallCount = new AtomicInteger();
+  private final AtomicInteger handshakeInitCount = new AtomicInteger();
 
   private MockSnapService(int httpPort, String expectedToken) throws IOException {
     SecureRandom rng = new SecureRandom();
@@ -217,6 +218,11 @@ public class MockSnapService implements AutoCloseable {
   /** Number of times a client has called {@code RegisterSnapTunIdentity} on this mock. */
   public int getRegisterIdentityCallCount() {
     return registerIdentityCallCount.get();
+  }
+
+  /** Number of handshake initiation packets received on the data plane. */
+  public int getHandshakeInitCount() {
+    return handshakeInitCount.get();
   }
 
   public static MockSnapService start(String address) {
@@ -270,6 +276,7 @@ public class MockSnapService implements AutoCloseable {
         if (packet.length >= 4) {
           int type = ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN).getInt();
           if (type == TYPE_HANDSHAKE_INIT) {
+            handshakeInitCount.incrementAndGet();
             byte[] response = processHandshakeInit(packet);
             if (response != null) {
               dataplaneChannel.send(ByteBuffer.wrap(response), sender);
