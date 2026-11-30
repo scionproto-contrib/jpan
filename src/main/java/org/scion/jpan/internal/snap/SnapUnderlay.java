@@ -120,8 +120,13 @@ public final class SnapUnderlay {
     return tunnel.isBlocking();
   }
 
-  /** Ensures the handshake has completed and returns the SNAP-assigned source address. */
-  public InetSocketAddress ensureConnectedSourceAddress() {
+  /**
+   * Ensures the handshake has completed and returns the SNAP-assigned source address.
+   *
+   * @throws IOException if the handshake failed or the tunnel has been closed, see {@link
+   *     SnapTunnel#ensureConnected()}.
+   */
+  public InetSocketAddress ensureConnectedSourceAddress() throws IOException {
     tunnel.ensureConnected();
     return tunnel.localTunnelAddress();
   }

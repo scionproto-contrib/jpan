@@ -16,6 +16,7 @@ package org.scion.jpan.internal.snap;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.StandardProtocolFamily;
@@ -115,7 +116,7 @@ class SnapTunnelWhiteboxTest {
   }
 
   @Test
-  void decrypt_unparseablePacket_returnsNull() {
+  void decrypt_unparseablePacket_returnsNull() throws IOException {
     SnapTunnel session = newSession();
     session.ensureConnected();
 
@@ -124,7 +125,7 @@ class SnapTunnelWhiteboxTest {
   }
 
   @Test
-  void decrypt_receiverIndexMismatch_returnsNull() {
+  void decrypt_receiverIndexMismatch_returnsNull() throws IOException {
     SnapTunnel session = newSession();
     session.ensureConnected();
 

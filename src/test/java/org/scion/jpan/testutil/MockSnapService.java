@@ -178,7 +178,9 @@ public class MockSnapService implements AutoCloseable {
   // registerSnapTunIdentity() -- matching real deployments where that address is optional.
   private volatile boolean advertiseSnapTunControlAddress;
   private final AtomicInteger registerIdentityCallCount = new AtomicInteger();
+  private final AtomicInteger registerIdentityFailuresRemaining = new AtomicInteger();
   private final AtomicInteger handshakeInitCount = new AtomicInteger();
+  private final AtomicInteger handshakeInitsToDrop = new AtomicInteger();
   // WireGuard keepalives (data packets with empty plaintext) received from the client. Like a real
   // SNAP data plane, the mock consumes these instead of relaying them.
   private final AtomicInteger keepaliveCount = new AtomicInteger();
@@ -244,7 +246,23 @@ public class MockSnapService implements AutoCloseable {
     return registerIdentityCallCount.get();
   }
 
-  /** Number of handshake initiation packets received on the data plane. */
+  /**
+   * Makes the next {@code count} {@code RegisterSnapTunIdentity} calls fail with HTTP 500, to
+   * exercise client-side retries.
+   */
+  public void failIdentityRegistrations(int count) {
+    registerIdentityFailuresRemaining.set(count);
+  }
+
+  /**
+   * Silently drops the next {@code count} handshake initiations, to exercise client-side
+   * retransmissions. Use {@link Integer#MAX_VALUE} to drop all of them.
+   */
+  public void dropHandshakeInits(int count) {
+    handshakeInitsToDrop.set(count);
+  }
+
+  /** Number of handshake initiations received, including dropped ones. */
   public int getHandshakeInitCount() {
     return handshakeInitCount.get();
   }
@@ -301,6 +319,10 @@ public class MockSnapService implements AutoCloseable {
           int type = ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN).getInt();
           if (type == TYPE_HANDSHAKE_INIT) {
             handshakeInitCount.incrementAndGet();
+            if (handshakeInitsToDrop.getAndUpdate(n -> n > 0 ? n - 1 : 0) > 0) {
+              log.debug("Dropping SNAP handshake init from {}", sender);
+              continue;
+            }
             byte[] response = processHandshakeInit(packet);
             if (response != null) {
               clientAddress = sender;
@@ -656,6 +678,10 @@ public class MockSnapService implements AutoCloseable {
 
     private Response handleRegisterIdentity(Session session) {
       registerIdentityCallCount.incrementAndGet();
+      if (registerIdentityFailuresRemaining.getAndUpdate(n -> n > 0 ? n - 1 : 0) > 0) {
+        return newFixedLengthResponse(
+            Response.Status.INTERNAL_ERROR, MIME_PLAINTEXT, "Try again later");
+      }
       try {
         // Parse request but ignore the content for the mock.
         byte[] buf = new byte[4096];
