@@ -366,8 +366,7 @@ class SnapTunnelTest {
       assertEquals(1, mockSnapService.getHandshakeInitCount());
 
       now.addAndGet(SnapTunnel.REKEY_AFTER_NANOS);
-      waitFor(() -> mockSnapService.getHandshakeInitCount() >= 2, 2000, "session renewal");
-      assertEquals(2, mockSnapService.getHandshakeCount());
+      awaitRenewalByTimer(session);
 
       // Keepalives continue with the new session: the mock only knows the new keys.
       int keepalives = mockSnapService.getKeepaliveCount();
@@ -396,7 +395,7 @@ class SnapTunnelTest {
       Thread.sleep(100); // let it actually enter the blocking wait
 
       now.addAndGet(SnapTunnel.REKEY_AFTER_NANOS);
-      waitFor(() -> mockSnapService.getHandshakeCount() >= 2, 2000, "session renewal");
+      awaitRenewalByTimer(session);
 
       byte[] payload = {4, 5, 6};
       mockSnapService.sendToClient(mockSnapService.encryptForClient(payload));
@@ -409,6 +408,21 @@ class SnapTunnelTest {
       pool.shutdownNow();
       session.close();
     }
+  }
+
+  /**
+   * Waits until the keepalive timer has renewed the session, i.e. until the mock has answered a
+   * second handshake and the client has processed the response.
+   */
+  private void awaitRenewalByTimer(SnapTunnel session) {
+    // The mock counts an init when it arrives but counts the handshake only after it has processed
+    // the init, just before it sends the response.
+    waitFor(() -> mockSnapService.getHandshakeCount() >= 2, 2000, "session renewal");
+    // The timer holds the tunnel lock during the whole handshake, so this call blocks until the
+    // client has processed the response. The new session is fresh, so it starts no handshake.
+    session.ensureConnected();
+    assertEquals(2, mockSnapService.getHandshakeInitCount());
+    assertEquals(2, mockSnapService.getHandshakeCount());
   }
 
   private static void waitFor(BooleanSupplier condition, long timeoutMillis, String what) {
