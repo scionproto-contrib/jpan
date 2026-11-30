@@ -5,11 +5,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 
-## [Unreleased]
+## TODO for 0.9.0 and beyond
 
-### TODO for 0.9.0 and beyond
-
-## TODO
 - Check scion-sdk version flag in http API
 - Performance TODO: When connected: buffer complete SCION header i.o. building it
   every time. Add cached header to "Path" for send()?
@@ -207,6 +204,8 @@ TODO Snap
    Solutions:
        - Enforce the BRs use the same IP/port for send/receive
 
+## [Unreleased]
+
 ### Fixed
 
 - Post 0.8.2 release cleanup.
@@ -227,6 +226,9 @@ TODO Snap
 - SNAP: drop received packets that are larger than the receive buffer instead of throwing
   `ScionRuntimeException` from `receive()`.
   [#319](https://github.com/scionproto-contrib/jpan/pull/319)
+- SNAP: re-handshake no longer races with a concurrent receive, no longer drops
+  queued data packets, and keeps the previous session for in-flight packets.
+  [#320](https://github.com/scionproto-contrib/jpan/pull/320)
 
 
 ## [0.8.2] - 2026-11-17

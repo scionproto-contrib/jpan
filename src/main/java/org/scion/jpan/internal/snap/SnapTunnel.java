@@ -25,6 +25,7 @@ import java.nio.channels.DatagramChannel;
 import java.nio.channels.SelectionKey;
 import java.nio.channels.Selector;
 import java.security.SecureRandom;
+import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
@@ -135,8 +136,22 @@ public class SnapTunnel {
    */
   static final long DEFAULT_KEEPALIVE_INTERVAL_MILLIS = TimeUnit.SECONDS.toMillis(10);
 
+  /**
+   * After a re-handshake, the previous session is still accepted for decryption until it is this
+   * old -- like WireGuard's REJECT_AFTER_TIME -- so that packets in flight are not lost.
+   */
+  private static final long REJECT_AFTER_NANOS = TimeUnit.SECONDS.toNanos(180);
+
+  /** Max number of decrypted packets buffered while a handshake reads from the underlay. */
+  private static final int MAX_QUEUED_PACKETS = 256;
+
+  private static final int MAX_DATAGRAM_SIZE = 65535;
+
   private final DatagramChannel underlay;
   private final Selector selector;
+  // Used only by the handshake waiter in ensureConnected() (which runs under the instance lock), so
+  // it never contends with a receivePacket() thread blocked in a select() on `selector`.
+  private final Selector handshakeSelector;
   private final InetSocketAddress firstHop;
   private final byte[] peerStatic;
   private final SnapControlClient snapControlClient;
@@ -148,17 +163,14 @@ public class SnapTunnel {
   private byte[] presharedKey;
   private boolean identityRegistered;
 
-  private int localIndex;
-  private int peerIndex;
   private int nextIndex;
-  private byte[] sendKey;
-  private byte[] recvKey;
-  private long sendNonce;
-  private boolean established;
-  private long establishedAtNanos;
+  // Sessions are replaced atomically. `current` is used for sending and receiving, `previous` (the
+  // session before the last re-handshake) only for receiving packets that were in flight.
+  private volatile Session current;
+  private volatile Session previous;
+  private volatile boolean rehandshakeRequested;
   // Time source for session expiry; replaceable in tests.
-  private LongSupplier nanoClock = System::nanoTime;
-  private InetSocketAddress localTunnelAddress;
+  private volatile LongSupplier nanoClock = System::nanoTime;
 
   // Persistent keepalive: once established, an empty (keepalive) data packet is sent whenever
   // nothing has been sent for keepaliveIntervalNanos. The timer thread is started lazily after the
@@ -168,6 +180,18 @@ public class SnapTunnel {
   private volatile long lastSendNanos;
   private volatile ScheduledExecutorService keepaliveTimer;
   private volatile boolean closed;
+
+  // Guards the handshake hand-over and the receive queue below. Unlike the instance lock (held
+  // during a whole handshake), this lock is only ever held briefly, so a receivePacket() thread can
+  // always hand over what it read without waiting for a handshake to finish.
+  private final Object stateLock = new Object();
+  // Whichever thread reads a datagram from the underlay processes it: handshake responses are
+  // handed to the waiting handshake, data packets read by the handshake waiter are queued for
+  // receivePacket().
+  private boolean handshakePending;
+  private int handshakeIndex;
+  private WireGuardPacket.HandshakeResponse handshakeResponse;
+  private final ArrayDeque<byte[]> receivedQueue = new ArrayDeque<>();
 
   // Emulated blocking mode for receivePacket() -- see configureBlocking(). The real underlay
   // channel always stays non-blocking at the OS/NIO level; this only controls whether
@@ -191,6 +215,8 @@ public class SnapTunnel {
       this.underlay.configureBlocking(false);
       this.selector = Selector.open();
       this.underlay.register(this.selector, SelectionKey.OP_READ);
+      this.handshakeSelector = Selector.open();
+      this.underlay.register(this.handshakeSelector, SelectionKey.OP_READ);
     } catch (IOException e) {
       throw new ScionRuntimeException("failed to open SNAP underlay socket", e);
     }
@@ -240,7 +266,7 @@ public class SnapTunnel {
     return underlay;
   }
 
-  /** Releases the underlay socket, its selector and the keepalive timer. Safe to call twice. */
+  /** Releases the underlay socket, its selectors and the keepalive timer. Safe to call twice. */
   public void close() {
     closed = true;
     ScheduledExecutorService timer = keepaliveTimer;
@@ -251,6 +277,11 @@ public class SnapTunnel {
       selector.close();
     } catch (IOException e) {
       log.warn("Error closing SNAP tunnel selector", e);
+    }
+    try {
+      handshakeSelector.close();
+    } catch (IOException e) {
+      log.warn("Error closing SNAP tunnel handshake selector", e);
     }
     try {
       underlay.close();
@@ -275,27 +306,42 @@ public class SnapTunnel {
   }
 
   /** For testing: replaces the time source used to decide when the session must be renewed. */
-  synchronized void setNanoClock(java.util.function.LongSupplier nanoClock) {
+  synchronized void setNanoClock(LongSupplier nanoClock) {
     this.nanoClock = nanoClock;
   }
 
+  /** Test hook: makes the next {@link #ensureConnected()} perform a re-handshake. */
+  void requestRehandshake() {
+    rehandshakeRequested = true;
+  }
+
+  /**
+   * Performs the (re-)handshake if there is no session yet or if the current one is due for rekey.
+   * The current session stays usable for receiving (and the previous one for packets in flight)
+   * until the new one is established; packets arriving meanwhile are not lost.
+   */
   public synchronized void ensureConnected() {
-    if (established) {
-      long ageNanos = nanoClock.getAsLong() - establishedAtNanos;
-      if (ageNanos < REKEY_AFTER_NANOS) {
-        return;
+    Session session = current;
+    if (session != null) {
+      if (!rehandshakeRequested) {
+        long ageNanos = nanoClock.getAsLong() - session.establishedAtNanos;
+        if (ageNanos < REKEY_AFTER_NANOS) {
+          return;
+        }
+        log.info(
+            "SNAP session expired after {}s, re-handshaking",
+            TimeUnit.NANOSECONDS.toSeconds(ageNanos));
+      } else {
+        log.info("SNAP re-handshake requested");
       }
-      log.info(
-          "SNAP session expired after {}s, re-handshaking",
-          TimeUnit.NANOSECONDS.toSeconds(ageNanos));
     }
-    established = false;
+    rehandshakeRequested = false;
 
     try {
       ensureIdentityRegistered();
       X25519PublicKeyParameters peerStaticPublic = new X25519PublicKeyParameters(peerStatic, 0);
 
-      localIndex = incrementLocalIndex();
+      int localIndex = incrementLocalIndex();
 
       X25519PrivateKeyParameters ephemeralPrivate = new X25519PrivateKeyParameters(random);
       byte[] ephemeralPublic = ephemeralPrivate.generatePublicKey().getEncoded();
@@ -327,53 +373,21 @@ public class SnapTunnel {
       byte[] mac1 = computeMac1(localIndex, noisePayload);
       byte[] initPacket =
           WireGuardPacket.buildHandshakeInit(localIndex, noisePayload, mac1, new byte[16]);
-      // Drain stale packets before sending handshake init
-      ByteBuffer drain = ByteBuffer.allocate(4096);
-      while (underlay.receive(drain) != null) {
-        drain.clear();
+      synchronized (stateLock) {
+        handshakePending = true;
+        handshakeIndex = localIndex;
+        handshakeResponse = null;
       }
-
-      underlay.send(ByteBuffer.wrap(initPacket), firstHop);
-      lastSendNanos = nanoClock.getAsLong();
-
-      // The send above implicitly binds an unbound channel -- this is the first point where a
-      // caller-supplied (or platform-default-opened) channel's actually resolved address family is
-      // knowable, since a family-unspecified DatagramChannel does not reliably expose what it will
-      // bind to beforehand (this is platform/JVM-dependent, see SnapUnderlay.tryCreate()). SNAP's
-      // dataplane is IPv4-only, so failing fast here with a clear error beats silently waiting out
-      // the receive-timeout below for a handshake response that an IPv6-bound socket will never
-      // see.
-      InetSocketAddress boundAddress = (InetSocketAddress) underlay.getLocalAddress();
-      if (boundAddress.getAddress() instanceof Inet6Address) {
-        throw new ScionRuntimeException(
-            "SNAP requires an IPv4 socket, but the underlay channel is bound to " + boundAddress);
-      }
-
-      ByteBuffer recv = ByteBuffer.allocate(4096);
       WireGuardPacket.HandshakeResponse response;
-      long deadlineNanos = nanoClock.getAsLong() + TimeUnit.SECONDS.toNanos(5);
-      while (true) {
-        InetSocketAddress src = (InetSocketAddress) underlay.receive(recv);
-        if (src == null) {
-          long remainingNanos = deadlineNanos - nanoClock.getAsLong();
-          if (remainingNanos <= 0) {
-            throw new IOException("timed out waiting for SNAP handshake response");
-          }
-          // Blocks (no busy-polling) until either data arrives or the deadline is reached.
-          awaitReadable(TimeUnit.NANOSECONDS.toMillis(remainingNanos));
-          continue;
-        }
-        if (!firstHop.equals(src)) {
-          recv.clear();
-          continue;
-        }
-        recv.flip();
-        byte[] packet = new byte[recv.remaining()];
-        recv.get(packet);
-        recv.clear();
-        response = WireGuardPacket.parseHandshakeResponse(packet);
-        if (response != null && response.receiverIndex == localIndex) {
-          break;
+      try {
+        underlay.send(ByteBuffer.wrap(initPacket), firstHop);
+        lastSendNanos = nanoClock.getAsLong();
+        checkIPv4Bound();
+        response = awaitHandshakeResponse();
+      } finally {
+        synchronized (stateLock) {
+          handshakePending = false;
+          handshakeResponse = null;
         }
       }
 
@@ -396,19 +410,150 @@ public class SnapTunnel {
       hash = b2sHash(hash, temp2);
 
       byte[] assignedSockAddr = aeadChaCha20Open(key, 0, responseSocketAddrCipher, hash, 20);
-      localTunnelAddress = parseSnapSocketAddress(assignedSockAddr);
+      InetSocketAddress localTunnelAddress = parseSnapSocketAddress(assignedSockAddr);
 
       byte[] temp1 = b2sHmac(chainingKey, new byte[0]);
-      sendKey = b2sHmac(temp1, new byte[] {0x01});
-      recvKey = b2sHmac2(temp1, sendKey, new byte[] {0x02});
-      peerIndex = response.senderIndex;
-      sendNonce = 0;
-      established = true;
-      establishedAtNanos = nanoClock.getAsLong();
+      byte[] sendKey = b2sHmac(temp1, new byte[] {0x01});
+      byte[] recvKey = b2sHmac2(temp1, sendKey, new byte[] {0x02});
+      Session next =
+          new Session(
+              localIndex,
+              response.senderIndex,
+              sendKey,
+              recvKey,
+              localTunnelAddress,
+              nanoClock.getAsLong());
+      // Keep the replaced session for decrypting packets that are still in flight.
+      previous = current;
+      current = next;
       log.info("SNAP tunnel established, assigned address: {}", localTunnelAddress);
       startKeepaliveTimer();
     } catch (IOException | InvalidCipherTextException e) {
       throw new ScionRuntimeException("failed to establish SNAP tunnel", e);
+    }
+  }
+
+  private void checkIPv4Bound() throws IOException {
+    // The send of the handshake init implicitly binds an unbound channel -- this is the first point
+    // where a caller-supplied (or platform-default-opened) channel's actually resolved address
+    // family is knowable, since a family-unspecified DatagramChannel does not reliably expose what
+    // it will bind to beforehand (this is platform/JVM-dependent, see SnapUnderlay.tryCreate()).
+    // SNAP's dataplane is IPv4-only, so failing fast here with a clear error beats silently waiting
+    // out the receive-timeout for a handshake response that an IPv6-bound socket will never see.
+    InetSocketAddress boundAddress = (InetSocketAddress) underlay.getLocalAddress();
+    if (boundAddress.getAddress() instanceof Inet6Address) {
+      throw new ScionRuntimeException(
+          "SNAP requires an IPv4 socket, but the underlay channel is bound to " + boundAddress);
+    }
+  }
+
+  /**
+   * Waits for the response to the pending handshake. A concurrent {@link #receivePacket} may read
+   * the response from the underlay, in which case it hands it over via {@link #processIncoming}.
+   * Conversely, data packets read here are queued for {@link #receivePacket} rather than dropped.
+   */
+  private WireGuardPacket.HandshakeResponse awaitHandshakeResponse() throws IOException {
+    ByteBuffer recv = ByteBuffer.allocate(MAX_DATAGRAM_SIZE);
+    long deadlineNanos = nanoClock.getAsLong() + TimeUnit.SECONDS.toNanos(5);
+    while (true) {
+      synchronized (stateLock) {
+        if (handshakeResponse != null) {
+          return handshakeResponse;
+        }
+      }
+      byte[] wg = readFromDataPlane(recv);
+      if (wg != null) {
+        byte[] scion = processIncoming(wg);
+        if (scion != null) {
+          enqueueReceived(scion);
+        }
+        continue;
+      }
+      long remainingNanos = deadlineNanos - nanoClock.getAsLong();
+      if (remainingNanos <= 0) {
+        throw new IOException("timed out waiting for SNAP handshake response");
+      }
+      // Blocks (no busy-polling) until data arrives, a concurrent receivePacket() hands over the
+      // response (and wakes this selector), or the deadline is reached.
+      if (handshakeSelector.isOpen()) {
+        handshakeSelector.select(Math.max(1, TimeUnit.NANOSECONDS.toMillis(remainingNanos)));
+        if (handshakeSelector.isOpen()) {
+          handshakeSelector.selectedKeys().clear();
+        }
+      }
+    }
+  }
+
+  /**
+   * Reads the next datagram from the SNAP data plane, skipping datagrams from other sources.
+   *
+   * @return the datagram or null if none is available.
+   */
+  private byte[] readFromDataPlane(ByteBuffer buf) throws IOException {
+    while (true) {
+      buf.clear();
+      InetSocketAddress srcAddress = (InetSocketAddress) underlay.receive(buf);
+      if (srcAddress == null) {
+        return null;
+      }
+      log.debug(
+          "SNAP receive: got {} bytes from {} (dataPlane={})",
+          buf.position(),
+          srcAddress,
+          firstHop);
+      if (!firstHop.equals(srcAddress)) {
+        log.debug("SNAP receive: ignoring packet from unexpected source {}", srcAddress);
+        continue;
+      }
+      buf.flip();
+      byte[] wg = new byte[buf.remaining()];
+      buf.get(wg);
+      return wg;
+    }
+  }
+
+  /**
+   * Processes a datagram received from the data plane, regardless of which thread read it. A
+   * handshake response is handed to the pending handshake (if it matches), a data packet is
+   * decrypted.
+   *
+   * @return the decrypted SCION packet, or null if the datagram was not a valid data packet.
+   */
+  private byte[] processIncoming(byte[] wg) {
+    if (WireGuardPacket.packetType(wg) == WireGuardPacket.TYPE_HANDSHAKE_RESPONSE) {
+      WireGuardPacket.HandshakeResponse response = WireGuardPacket.parseHandshakeResponse(wg);
+      synchronized (stateLock) {
+        if (response != null
+            && handshakePending
+            && handshakeResponse == null
+            && response.receiverIndex == handshakeIndex) {
+          handshakeResponse = response;
+        } else {
+          log.debug("SNAP receive: ignoring unexpected handshake response");
+          return null;
+        }
+      }
+      handshakeSelector.wakeup();
+      return null;
+    }
+    return decrypt(wg);
+  }
+
+  private void enqueueReceived(byte[] scion) {
+    synchronized (stateLock) {
+      if (receivedQueue.size() >= MAX_QUEUED_PACKETS) {
+        log.debug("SNAP receive: queue full, dropping packet");
+        return;
+      }
+      receivedQueue.add(scion);
+    }
+    // Wake a receivePacket() that may be blocked in select() while this packet was consumed here.
+    selector.wakeup();
+  }
+
+  private byte[] pollReceived() {
+    synchronized (stateLock) {
+      return receivedQueue.poll();
     }
   }
 
@@ -477,7 +622,7 @@ public class SnapTunnel {
    */
   private synchronized long sendKeepaliveIfIdle() throws IOException {
     long intervalNanos = keepaliveIntervalNanos;
-    if (!established) {
+    if (current == null) {
       return intervalNanos;
     }
     long idleNanos = nanoClock.getAsLong() - lastSendNanos;
@@ -491,21 +636,25 @@ public class SnapTunnel {
   }
 
   public synchronized byte[] encrypt(byte[] scionPacket) {
-    if (!established) {
+    Session session = current;
+    if (session == null) {
       throw new IllegalStateException("SNAP tunnel not connected");
     }
     try {
-      byte[] ciphertext = aeadChaCha20Seal(sendKey, sendNonce, scionPacket, new byte[0]);
-      byte[] packet = WireGuardPacket.buildDataPacket(peerIndex, sendNonce, ciphertext);
-      sendNonce++;
-      return packet;
+      long nonce = session.sendNonce++;
+      byte[] ciphertext = aeadChaCha20Seal(session.sendKey, nonce, scionPacket, new byte[0]);
+      return WireGuardPacket.buildDataPacket(session.peerIndex, nonce, ciphertext);
     } catch (InvalidCipherTextException e) {
       throw new ScionRuntimeException("SNAP encrypt failed", e);
     }
   }
 
-  public synchronized byte[] decrypt(byte[] wireguardPacket) {
-    if (!established) {
+  // Not `synchronized`: it is called by receivePacket() while another thread may hold the instance
+  // lock for a whole handshake. It only reads the (immutable, volatile) session references.
+  public byte[] decrypt(byte[] wireguardPacket) {
+    Session cur = current;
+    Session prev = previous;
+    if (cur == null) {
       log.debug("SNAP decrypt: not established");
       return null;
     }
@@ -515,17 +664,24 @@ public class SnapTunnel {
       log.debug("SNAP decrypt: not a data packet (type={})", type);
       return null;
     }
-    if (packet.receiverIndex != localIndex) {
+    Session session;
+    if (packet.receiverIndex == cur.localIndex) {
+      session = cur;
+    } else if (prev != null
+        && packet.receiverIndex == prev.localIndex
+        && nanoClock.getAsLong() - prev.establishedAtNanos < REJECT_AFTER_NANOS) {
+      session = prev;
+    } else {
       log.debug(
           "SNAP decrypt: receiverIndex mismatch: got {} expected {}",
           packet.receiverIndex,
-          localIndex);
+          cur.localIndex);
       return null;
     }
     try {
       byte[] result =
           aeadChaCha20Open(
-              recvKey,
+              session.recvKey,
               packet.counter,
               packet.ciphertext,
               new byte[0],
@@ -538,8 +694,9 @@ public class SnapTunnel {
     }
   }
 
-  public synchronized InetSocketAddress localTunnelAddress() {
-    return localTunnelAddress;
+  public InetSocketAddress localTunnelAddress() {
+    Session session = current;
+    return session == null ? null : session.localTunnelAddress;
   }
 
   public synchronized int sendPacket(byte[] scionPacket) throws IOException {
@@ -568,48 +725,36 @@ public class SnapTunnel {
   // sendPacket() call -- a plain DatagramChannel allows one concurrent reader and one writer.
   public InetSocketAddress receivePacket(ByteBuffer buffer) throws IOException {
     ensureConnected();
-    ByteBuffer underlayBuf = ByteBuffer.allocate(65535);
+    ByteBuffer underlayBuf = ByteBuffer.allocate(MAX_DATAGRAM_SIZE);
     while (true) {
-      InetSocketAddress srcAddress = (InetSocketAddress) underlay.receive(underlayBuf);
-      if (srcAddress != null) {
-        log.debug(
-            "SNAP receivePacket: got {} bytes from {} (dataPlane={})",
-            underlayBuf.position(),
-            srcAddress,
-            firstHop);
-      }
-      if (srcAddress == null) {
-        if (!blocking) {
-          return null;
-        }
-        // Waits (without busy-polling) until data may be available. If close() runs concurrently,
-        // the selector wakes immediately and the next underlay.receive() call below throws
-        // ClosedChannelException, propagating naturally instead of looping forever.
-        awaitReadable(Long.MAX_VALUE);
-        // JDK 11+'s non-blocking receive() no longer throws ClosedByInterruptException just
-        // because the thread's interrupt status is set (JDK 8 did); since Selector.select() never
-        // clears that status either, awaitReadable() would otherwise return instantly forever,
-        // spinning this loop instead of terminating.
-        if (Thread.currentThread().isInterrupted()) {
-          close();
-          throw new java.nio.channels.ClosedByInterruptException();
-        }
-        continue;
-      }
-      if (!firstHop.equals(srcAddress)) {
-        log.debug("SNAP receivePacket: ignoring packet from unexpected source {}", srcAddress);
-        underlayBuf.clear();
-        continue;
-      }
-      underlayBuf.flip();
-      byte[] wg = new byte[underlayBuf.remaining()];
-      underlayBuf.get(wg);
-      underlayBuf.clear();
-      log.debug("SNAP receivePacket: received {} bytes from data plane", wg.length);
-      byte[] scion = decrypt(wg);
+      // Packets that a concurrent handshake read from the underlay come first.
+      byte[] scion = pollReceived();
       if (scion == null) {
-        log.debug("SNAP receivePacket: decrypt returned null, skipping");
-        continue;
+        byte[] wg = readFromDataPlane(underlayBuf);
+        if (wg == null) {
+          if (!blocking) {
+            return null;
+          }
+          // Waits (without busy-polling) until data may be available. If close() runs
+          // concurrently, the selector wakes immediately and the next underlay.receive() call
+          // throws ClosedChannelException, propagating naturally instead of looping forever.
+          awaitReadable(Long.MAX_VALUE);
+          // JDK 11+'s non-blocking receive() no longer throws ClosedByInterruptException just
+          // because the thread's interrupt status is set (JDK 8 did); since Selector.select() never
+          // clears that status either, awaitReadable() would otherwise return instantly forever,
+          // spinning this loop instead of terminating.
+          if (Thread.currentThread().isInterrupted()) {
+            close();
+            throw new java.nio.channels.ClosedByInterruptException();
+          }
+          continue;
+        }
+        log.debug("SNAP receivePacket: received {} bytes from data plane", wg.length);
+        scion = processIncoming(wg);
+        if (scion == null) {
+          log.debug("SNAP receivePacket: not a valid data packet, skipping");
+          continue;
+        }
       }
       if (scion.length == 0) {
         // WireGuard keepalive: an authenticated data packet with empty plaintext. Never deliver.
@@ -627,7 +772,7 @@ public class SnapTunnel {
         continue;
       }
       buffer.put(scion);
-      return srcAddress;
+      return firstHop;
     }
   }
 
@@ -759,6 +904,33 @@ public class SnapTunnel {
       throw new ScionRuntimeException("unsupported SNAP socket address IP version: " + ipVersion);
     } catch (java.net.UnknownHostException e) {
       throw new ScionRuntimeException("invalid SNAP socket address", e);
+    }
+  }
+
+  /** Keys and indices of one established WireGuard session. */
+  private static final class Session {
+    final int localIndex;
+    final int peerIndex;
+    final byte[] sendKey;
+    final byte[] recvKey;
+    final InetSocketAddress localTunnelAddress;
+    final long establishedAtNanos;
+    // Guarded by the SnapTunnel instance lock (see encrypt()).
+    long sendNonce;
+
+    Session(
+        int localIndex,
+        int peerIndex,
+        byte[] sendKey,
+        byte[] recvKey,
+        InetSocketAddress localTunnelAddress,
+        long establishedAtNanos) {
+      this.localIndex = localIndex;
+      this.peerIndex = peerIndex;
+      this.sendKey = sendKey;
+      this.recvKey = recvKey;
+      this.localTunnelAddress = localTunnelAddress;
+      this.establishedAtNanos = establishedAtNanos;
     }
   }
 }

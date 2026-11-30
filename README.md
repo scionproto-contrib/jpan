@@ -10,8 +10,9 @@ support for UDP and [SCMP](https://docs.scion.org/en/latest/protocols/scmp.html)
 in [Getting Started](SCION_GETTING_STARTED.md) and more generally [here](https://docs.scion.org). 
 JPAN provides functionality similar to 
 [snet (Go)](https://pkg.go.dev/github.com/scionproto/scion/pkg/snet),
+[csnet (C)](https://github.com/scionproto-contrib/csnet),
 [PAN (Go)](https://pkg.go.dev/github.com/netsec-ethz/scion-apps/pkg/pan) and 
-[scion-rs (Rust)](https://github.com/MystenLabs/scion-rs). 
+[scion-sdk (Rust)](https://github.com/anapaya/scion-sdk). 
 
 The following artifact contains the complete SCION Java implementation:
 ```xml 

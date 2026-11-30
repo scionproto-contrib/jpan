@@ -151,11 +151,14 @@ public class MockSnapService implements AutoCloseable {
   private SnapControlServer httpServer;
 
   // Set once the handshake completes; used to send an encrypted data-packet echo back to the
-  // client. Only ever touched from the single dataplane thread, so no synchronization needed.
+  // client. Guarded by `this`: written by the dataplane thread, but test hooks such as
+  // encryptForClient() read it from other threads.
   private byte[] serverSendKey;
   private byte[] serverRecvKey;
   private int clientIndex;
   private long echoCounter;
+  private volatile InetSocketAddress clientAddress;
+  private final AtomicInteger handshakeCount = new AtomicInteger();
 
   // Every data packet from the client is decrypted, forwarded verbatim to this plain (non-SNAP)
   // address, and whatever comes back is re-encrypted and sent back to the client -- i.e. a real
@@ -177,7 +180,6 @@ public class MockSnapService implements AutoCloseable {
   // WireGuard keepalives (data packets with empty plaintext) received from the client. Like a real
   // SNAP data plane, the mock consumes these instead of relaying them.
   private final AtomicInteger keepaliveCount = new AtomicInteger();
-  private volatile InetSocketAddress clientAddress;
 
   private MockSnapService(int httpPort, String expectedToken) throws IOException {
     SecureRandom rng = new SecureRandom();
@@ -300,10 +302,11 @@ public class MockSnapService implements AutoCloseable {
             byte[] response = processHandshakeInit(packet);
             if (response != null) {
               clientAddress = sender;
+              handshakeCount.incrementAndGet();
               dataplaneChannel.send(ByteBuffer.wrap(response), sender);
               log.debug("Sent SNAP handshake response to {}", sender);
             }
-          } else if (type == TYPE_DATA && serverSendKey != null) {
+          } else if (type == TYPE_DATA && hasSession()) {
             byte[] reply = relayToNetwork(packet);
             if (reply != null) {
               dataplaneChannel.send(ByteBuffer.wrap(reply), sender);
@@ -403,10 +406,12 @@ public class MockSnapService implements AutoCloseable {
       byte[] temp1 = b2sHmac(ck, new byte[0]);
       byte[] k1 = b2sHmac(temp1, new byte[] {0x01});
       byte[] k2 = b2sHmac2(temp1, k1, new byte[] {0x02});
-      serverRecvKey = k1;
-      serverSendKey = k2;
-      clientIndex = senderIndex;
-      echoCounter = 0;
+      synchronized (this) {
+        serverRecvKey = k1;
+        serverSendKey = k2;
+        clientIndex = senderIndex;
+        echoCounter = 0;
+      }
 
       return response;
     } catch (InvalidCipherTextException e) {
@@ -433,9 +438,13 @@ public class MockSnapService implements AutoCloseable {
     byte[] ciphertext = new byte[clientPacket.length - 16];
     in.get(ciphertext);
 
+    byte[] recvKey;
+    synchronized (this) {
+      recvKey = serverRecvKey;
+    }
     try {
       byte[] plaintext =
-          aeadOpen(serverRecvKey, counter, ciphertext, new byte[0], ciphertext.length - 16);
+          aeadOpen(recvKey, counter, ciphertext, new byte[0], ciphertext.length - 16);
       if (plaintext.length == 0) {
         keepaliveCount.incrementAndGet();
         return null;
@@ -476,6 +485,10 @@ public class MockSnapService implements AutoCloseable {
     return null;
   }
 
+  private synchronized boolean hasSession() {
+    return serverSendKey != null;
+  }
+
   private synchronized byte[] buildDataReply(byte[] plaintext) {
     try {
       byte[] ciphertext = aeadSeal(serverSendKey, echoCounter, plaintext, new byte[0]);
@@ -504,6 +517,25 @@ public class MockSnapService implements AutoCloseable {
    */
   public void sendRawFromDataplane(byte[] bytes, InetSocketAddress to) throws IOException {
     dataplaneChannel.send(ByteBuffer.wrap(bytes), to);
+  }
+
+  /**
+   * Test hook: encrypts {@code plaintext} as a data packet for the client with the keys of the
+   * session established by the most recent handshake. The packet can be sent later (e.g. after a
+   * re-handshake) with {@link #sendToClient}.
+   */
+  public byte[] encryptForClient(byte[] plaintext) {
+    return buildDataReply(plaintext);
+  }
+
+  /** Test hook: sends {@code bytes} verbatim to the client of the most recent handshake. */
+  public void sendToClient(byte[] bytes) throws IOException {
+    dataplaneChannel.send(ByteBuffer.wrap(bytes), clientAddress);
+  }
+
+  /** Number of handshakes this mock has completed. */
+  public int getHandshakeCount() {
+    return handshakeCount.get();
   }
 
   /** Returns the UDP address of the SNAP dataplane. */

@@ -361,4 +361,82 @@ class SnapTunnelTest {
       TestUtil.sleep(10);
     }
   }
+
+  @Test
+  void rehandshake_whileReceivePacketBlocks_succeeds() throws Exception {
+    // A receivePacket() blocked in another thread must not swallow the handshake response (or
+    // block the handshake from waiting for it): the re-handshake must succeed quickly and the
+    // blocked receive must then deliver data of the new session.
+    SnapTunnel session = newSession();
+    session.configureBlocking(true);
+    session.ensureConnected();
+
+    ExecutorService pool = Executors.newSingleThreadExecutor();
+    try {
+      ByteBuffer buffer = ByteBuffer.allocate(1024);
+      Future<InetSocketAddress> future = pool.submit(() -> session.receivePacket(buffer));
+      Thread.sleep(100); // let it actually enter the blocking wait
+
+      session.requestRehandshake();
+      long startNanos = System.nanoTime();
+      session.ensureConnected();
+      long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000;
+      assertTrue(elapsedMs < 2000, "re-handshake took " + elapsedMs + "ms");
+      assertEquals(2, mockSnapService.getHandshakeCount());
+
+      byte[] sent = {1, 2, 3};
+      session.sendPacket(sent); // encrypted with (and echoed via) the new session
+      assertNotNull(future.get(5, TimeUnit.SECONDS));
+      buffer.flip();
+      byte[] received = new byte[buffer.remaining()];
+      buffer.get(received);
+      assertArrayEquals(sent, received);
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
+  @Test
+  void rehandshake_doesNotDropDataQueuedBeforeHandshake() throws Exception {
+    SnapTunnel session = newSession();
+    session.ensureConnected();
+
+    // A data packet of the current session is waiting on the socket when the re-handshake starts.
+    byte[] payload = {5, 6, 7};
+    mockSnapService.sendToClient(mockSnapService.encryptForClient(payload));
+    session.awaitReadable(2000);
+
+    session.requestRehandshake();
+    session.ensureConnected();
+    assertEquals(2, mockSnapService.getHandshakeCount());
+
+    ByteBuffer buffer = ByteBuffer.allocate(1024);
+    assertNotNull(session.receivePacket(buffer), "packet received before re-handshake was lost");
+    buffer.flip();
+    byte[] received = new byte[buffer.remaining()];
+    buffer.get(received);
+    assertArrayEquals(payload, received);
+  }
+
+  @Test
+  void rehandshake_packetOfPreviousSessionIsStillDecrypted() throws Exception {
+    SnapTunnel session = newSession();
+    session.ensureConnected();
+    // Encrypted with the first session, but only arrives after the re-handshake (in flight).
+    byte[] payload = {8, 9};
+    byte[] oldPacket = mockSnapService.encryptForClient(payload);
+
+    session.requestRehandshake();
+    session.ensureConnected();
+    assertEquals(2, mockSnapService.getHandshakeCount());
+
+    mockSnapService.sendToClient(oldPacket);
+    session.awaitReadable(2000);
+    ByteBuffer buffer = ByteBuffer.allocate(1024);
+    assertNotNull(session.receivePacket(buffer), "packet of previous session was rejected");
+    buffer.flip();
+    byte[] received = new byte[buffer.remaining()];
+    buffer.get(received);
+    assertArrayEquals(payload, received);
+  }
 }
