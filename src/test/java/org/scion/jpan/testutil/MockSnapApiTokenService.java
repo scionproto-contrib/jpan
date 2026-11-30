@@ -15,6 +15,9 @@
 package org.scion.jpan.testutil;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.scion.jpan.proto.snap.aa.AuthServiceOuterClass;
 
 /**
@@ -43,8 +46,57 @@ public class MockSnapApiTokenService implements AutoCloseable {
    * {@link #start()}).
    */
   public static MockSnapApiTokenService start(String discoveryUrl) throws IOException {
-    AaAuthServer server = new AaAuthServer(0, discoveryUrl);
+    AaAuthServer server = new AaAuthServer(0, discoveryUrl, -1);
     return new MockSnapApiTokenService(server);
+  }
+
+  /**
+   * Like {@link #start()}, but issues a new, distinct JWT for every request. Each JWT expires
+   * {@code lifetimeSeconds} after it has been issued.
+   */
+  public static MockSnapApiTokenService startWithJwt(int lifetimeSeconds) throws IOException {
+    AaAuthServer server = new AaAuthServer(0, null, lifetimeSeconds);
+    return new MockSnapApiTokenService(server);
+  }
+
+  /** Number of tokens issued so far. */
+  public int getIssuedTokenCount() {
+    return httpServer.issuedCount.get();
+  }
+
+  /** The most recently issued token. */
+  public String getLastIssuedToken() {
+    return httpServer.lastToken;
+  }
+
+  /** Lets the next {@code n} requests fail with an internal error. */
+  public void failNextRequests(int n) {
+    httpServer.failCount.set(n);
+  }
+
+  /**
+   * @return true if the token is a JWT with an 'exp' claim in the past.
+   */
+  public static boolean isExpiredJwt(String token) {
+    if (token == null || token.split("\\.").length != 3) {
+      return false;
+    }
+    String payload =
+        new String(Base64.getUrlDecoder().decode(token.split("\\.")[1]), StandardCharsets.UTF_8);
+    long exp =
+        com.google.gson.JsonParser.parseString(payload).getAsJsonObject().get("exp").getAsLong();
+    return System.currentTimeMillis() >= exp * 1000;
+  }
+
+  private static String createJwt(long expSeconds, int id) {
+    Base64.Encoder enc = Base64.getUrlEncoder().withoutPadding();
+    String header = enc.encodeToString("{\"alg\":\"none\"}".getBytes(StandardCharsets.UTF_8));
+    String payload = "{\"exp\":" + expSeconds + ",\"jti\":\"" + id + "\"}";
+    return header
+        + "."
+        + enc.encodeToString(payload.getBytes(StandardCharsets.UTF_8))
+        + ".sig"
+        + id;
   }
 
   /** Returns the base URL of this server, e.g. {@code http://127.0.0.1:PORT}. */
@@ -60,10 +112,15 @@ public class MockSnapApiTokenService implements AutoCloseable {
   private static class AaAuthServer extends SimpleHttpServer {
 
     private final String discoveryUrl;
+    private final int jwtLifetimeSeconds;
+    private final AtomicInteger issuedCount = new AtomicInteger();
+    private final AtomicInteger failCount = new AtomicInteger();
+    private volatile String lastToken;
 
-    AaAuthServer(int port, String discoveryUrl) throws IOException {
+    AaAuthServer(int port, String discoveryUrl, int jwtLifetimeSeconds) throws IOException {
       super(port);
       this.discoveryUrl = discoveryUrl;
+      this.jwtLifetimeSeconds = jwtLifetimeSeconds;
       super.start();
     }
 
@@ -72,6 +129,10 @@ public class MockSnapApiTokenService implements AutoCloseable {
       if (!session.getUri().endsWith("/AuthenticateByKey")) {
         return newFixedLengthResponse(
             Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Unknown endpoint: " + session.getUri());
+      }
+      if (failCount.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+        return newFixedLengthResponse(
+            Response.Status.INTERNAL_ERROR, MIME_PLAINTEXT, "Simulated failure");
       }
       try {
         byte[] buf = new byte[4096];
@@ -84,8 +145,15 @@ public class MockSnapApiTokenService implements AutoCloseable {
           return newFixedLengthResponse(
               Response.Status.UNAUTHORIZED, MIME_PLAINTEXT, "Invalid API key");
         }
+        int id = issuedCount.incrementAndGet();
+        String token = SNAP_TOKEN;
+        if (jwtLifetimeSeconds >= 0) {
+          long exp = System.currentTimeMillis() / 1000 + jwtLifetimeSeconds;
+          token = createJwt(exp, id);
+        }
+        lastToken = token;
         AuthServiceOuterClass.AuthenticateByKeyResponse.Builder response =
-            AuthServiceOuterClass.AuthenticateByKeyResponse.newBuilder().setSnapToken(SNAP_TOKEN);
+            AuthServiceOuterClass.AuthenticateByKeyResponse.newBuilder().setSnapToken(token);
         if (discoveryUrl != null) {
           response.setMetadata(
               AuthServiceOuterClass.Metadata.newBuilder()

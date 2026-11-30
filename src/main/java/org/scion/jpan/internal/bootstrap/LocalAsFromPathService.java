@@ -23,6 +23,7 @@ import okhttp3.RequestBody;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
 import org.scion.jpan.ScionRuntimeException;
+import org.scion.jpan.internal.snap.SnapTokenSource;
 import org.scion.jpan.internal.util.Config;
 import org.scion.jpan.internal.util.HttpEndpoint;
 import org.scion.jpan.proto.endhost.Underlays;
@@ -37,8 +38,13 @@ public class LocalAsFromPathService {
   private LocalAsFromPathService() {}
 
   public static LocalAS create(String pathService, String authToken, TrcStore trcStore) {
+    return createWithTokenSource(pathService, SnapTokenSource.ofStatic(authToken), trcStore);
+  }
+
+  public static LocalAS createWithTokenSource(
+      String pathService, SnapTokenSource tokenSource, TrcStore trcStore) {
     List<LocalAS.ServiceNode> snList = getServiceNodeList(pathService);
-    Underlays.ListUnderlaysResponse u = query(snList, pathService, authToken);
+    Underlays.ListUnderlaysResponse u = query(snList, pathService, tokenSource.getToken());
     List<LocalAS.SnapControlNode> snapControlNodeList = getSnapControlNodes(u);
 
     if (Config.isUnderlaySnapAllowed()) {
@@ -56,7 +62,7 @@ public class LocalAsFromPathService {
             Collections.emptyList(),
             brList,
             snapControlNodeList,
-            authToken,
+            tokenSource,
             trcStore);
       }
       if (Config.getUnderlayMode() == Config.UnderlayMode.SNAP) {
@@ -83,7 +89,7 @@ public class LocalAsFromPathService {
         Collections.emptyList(),
         brList,
         snapControlNodeList,
-        authToken,
+        tokenSource,
         trcStore);
   }
 

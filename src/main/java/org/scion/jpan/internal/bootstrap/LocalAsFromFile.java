@@ -98,7 +98,7 @@ public class LocalAsFromFile {
         discoveryServices,
         borderRouters,
         Collections.emptyList(),
-        null,
+        (String) null,
         trcStore);
   }
 

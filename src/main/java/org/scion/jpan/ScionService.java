@@ -60,6 +60,7 @@ public class ScionService {
   private final PathServiceRpc pathService;
   private final DaemonServiceGrpc daemonService;
   private final SnapDataplaneDetails snapDataplaneDetails;
+  private final SnapTokenSource snapTokenSource;
 
   private final Thread shutdownHook;
 
@@ -78,6 +79,7 @@ public class ScionService {
     this.pathService = builder.pathService;
     this.daemonService = builder.daemonService;
     this.snapDataplaneDetails = builder.snapDataplaneDetails;
+    this.snapTokenSource = builder.snapTokenSource;
     this.shutdownHook = addShutdownHook();
   }
 
@@ -100,7 +102,10 @@ public class ScionService {
       case BOOTSTRAP_PATH_SERVICE:
       case BOOTSTRAP_SNAP:
         LOG.info("Bootstrapping with path service: {}", addressOrHost);
-        String auth = builder.snapApiToken;
+        SnapTokenSource auth = builder.snapTokenSource;
+        if (auth == null) {
+          auth = SnapTokenSource.ofStatic(builder.snapApiToken);
+        }
         localAS = checkStartShim(ScionBootstrapper.fromPathService(addressOrHost, auth));
         PathServiceRpc pathService = PathServiceRpc.create(localAS);
         SnapDataplaneDetails snapDataplaneDetails = initializeSnapDataPlaneIfEnabled(localAS);
@@ -300,7 +305,8 @@ public class ScionService {
       }
     }
     // implicit API token
-    if (isEmpty(apiToken)) {
+    boolean isTokenFromApiKey = isEmpty(apiToken);
+    if (isTokenFromApiKey) {
       AAClient.Result result = AAClient.fetchAll(authKey, authService);
       apiToken = result.snapToken;
       // implicit path service, implicit API token, implicit discovery service
@@ -313,8 +319,20 @@ public class ScionService {
     if (isEmpty(pathServices)) {
       throw new ScionRuntimeException("SNAP is configured but no PathService is given.");
     }
-    builder.snapApiToken(apiToken);
-    return create(pathServices, Mode.BOOTSTRAP_SNAP, builder);
+    // Tokens obtained with the API key expire, they are renewed by the token source.
+    // Explicitly configured tokens cannot be renewed.
+    SnapTokenSource tokenSource =
+        isTokenFromApiKey ? new ApiKeySnapTokenSource(authKey, authService, apiToken) : null;
+    try {
+      builder.snapApiToken(apiToken);
+      builder.snapTokenSource = tokenSource;
+      return create(pathServices, Mode.BOOTSTRAP_SNAP, builder);
+    } catch (RuntimeException e) {
+      if (tokenSource != null) {
+        tokenSource.close();
+      }
+      throw e;
+    }
   }
 
   private static boolean isEmpty(String s) {
@@ -356,6 +374,9 @@ public class ScionService {
     }
     if (pathService != null) {
       pathService.close();
+    }
+    if (snapTokenSource != null) {
+      snapTokenSource.close();
     }
   }
 
@@ -599,6 +620,7 @@ public class ScionService {
     protected DaemonServiceGrpc daemonService;
     protected SnapDataplaneDetails snapDataplaneDetails;
     protected String snapApiToken;
+    SnapTokenSource snapTokenSource;
 
     public static Builder<ScionService> create() {
       return new Builder<>();

@@ -211,11 +211,16 @@ public class SnapTunnel {
   private final SnapControlClient snapControlClient;
   private final SecureRandom random = new SecureRandom();
 
-  // Static identity — generated once, reused across re-handshakes (like Rust client)
-  private X25519PrivateKeyParameters localStaticPrivate;
-  private byte[] localStaticPublic;
-  private byte[] presharedKey;
-  private boolean identityRegistered;
+  private final Runnable tokenRenewalListener = this::onTokenRenewed;
+
+  // Static identity — generated once, reused across re-handshakes and re-registrations (like the
+  // Rust client).
+  private final X25519PrivateKeyParameters localStaticPrivate;
+  private final byte[] localStaticPublic;
+  // PSK share from the last registration of the static identity; null until it is registered.
+  // Replaced after a token renewal, see onTokenRenewed(). A handshake init uses the PSK that was
+  // current when it was built, see InitState.
+  private volatile byte[] presharedKey;
 
   private int nextIndex;
   // The current and the previous session, replaced together so that decrypt() never sees a
@@ -296,6 +301,12 @@ public class SnapTunnel {
     this.rekeyAttemptTimeMillis = builder.rekeyAttemptTimeMillis;
     this.rehandshakeBudgetMillis = builder.rehandshakeBudgetMillis;
     this.registrationMinDelayMillis = builder.registrationMinDelayMillis;
+    this.localStaticPrivate = new X25519PrivateKeyParameters(random);
+    this.localStaticPublic = localStaticPrivate.generatePublicKey().getEncoded();
+    if (snapControlClient != null) {
+      // Like the Rust client: re-register the identity after every token renewal.
+      snapControlClient.getTokenSource().addRenewalListener(tokenRenewalListener);
+    }
     try {
       this.underlay =
           builder.underlay != null
@@ -358,6 +369,9 @@ public class SnapTunnel {
    */
   public void close() {
     closedLatch.countDown();
+    if (snapControlClient != null) {
+      snapControlClient.getTokenSource().removeRenewalListener(tokenRenewalListener);
+    }
     ScheduledExecutorService timer = keepaliveTimer;
     if (timer != null) {
       timer.shutdownNow();
@@ -400,18 +414,38 @@ public class SnapTunnel {
     }
   }
 
+  /** Called under the instance lock. */
   private void ensureIdentityRegistered() throws IOException {
-    if (identityRegistered) {
+    if (presharedKey != null) {
       return;
-    }
-    if (localStaticPrivate == null) {
-      localStaticPrivate = new X25519PrivateKeyParameters(random);
-      localStaticPublic = localStaticPrivate.generatePublicKey().getEncoded();
     }
     byte[] pskShare = snapControlClient != null ? registerIdentityWithRetries() : null;
     presharedKey = pskShare == null ? new byte[32] : pskShare;
-    identityRegistered = true;
     log.debug("Registered identity, PSK share null={}", pskShare == null);
+  }
+
+  /**
+   * Called (on the token source's thread) after the SNAP token has been renewed: re-registers the
+   * (unchanged) static identity with the new token so that the registration on the SNAP control
+   * plane stays valid.
+   *
+   * <p>This deliberately does not take the instance lock: a handshake holds that lock for up to
+   * {@code REKEY_ATTEMPT_TIME_MILLIS} and must not delay (or be delayed by) the token source's
+   * thread. Only the PSK changes, and it is replaced atomically. Renewal listeners are called
+   * sequentially on one thread, and the first registration happens only once (under the instance
+   * lock), so a plain write of the volatile field suffices here.
+   */
+  private void onTokenRenewed() {
+    if (presharedKey == null || isClosed()) {
+      return;
+    }
+    try {
+      byte[] pskShare = snapControlClient.registerSnapTunIdentity(localStaticPublic, null);
+      presharedKey = pskShare == null ? new byte[32] : pskShare;
+      log.debug("Re-registered identity after token renewal");
+    } catch (RuntimeException e) {
+      log.warn("Re-registering identity after token renewal failed: {}", e.toString());
+    }
   }
 
   /** Like the Rust client, retries every failure with exponential backoff. */
@@ -535,6 +569,8 @@ public class SnapTunnel {
     final byte[] initPacket;
     // The AAD of the encrypted cookie in a cookie reply to this init.
     final byte[] mac1;
+    // The PSK when this init was built; a token renewal may replace it meanwhile.
+    final byte[] presharedKey;
 
     InitState(
         int localIndex,
@@ -542,13 +578,15 @@ public class SnapTunnel {
         byte[] chainingKey,
         byte[] hash,
         byte[] initPacket,
-        byte[] mac1) {
+        byte[] mac1,
+        byte[] presharedKey) {
       this.localIndex = localIndex;
       this.ephemeralPrivate = ephemeralPrivate;
       this.chainingKey = chainingKey;
       this.hash = hash;
       this.initPacket = initPacket;
       this.mac1 = mac1;
+      this.presharedKey = presharedKey;
     }
   }
 
@@ -656,7 +694,8 @@ public class SnapTunnel {
       byte[] initPacket =
           WireGuardPacket.buildHandshakeInit(localIndex, noisePayload, mac1, new byte[16]);
       setMac2(initPacket);
-      return new InitState(localIndex, ephemeralPrivate, chainingKey, hash, initPacket, mac1);
+      return new InitState(
+          localIndex, ephemeralPrivate, chainingKey, hash, initPacket, mac1, presharedKey);
     } catch (InvalidCipherTextException e) {
       throw new SnapHandshakeException("failed to build SNAP handshake initiation", true, e);
     }
@@ -679,7 +718,7 @@ public class SnapTunnel {
       chainingKey = b2sHmac(temp, new byte[] {0x01});
       temp = b2sHmac(chainingKey, diffieHellman(localStaticPrivate, responseEphemeralPublic));
       chainingKey = b2sHmac(temp, new byte[] {0x01});
-      temp = b2sHmac(chainingKey, presharedKey);
+      temp = b2sHmac(chainingKey, state.presharedKey);
       chainingKey = b2sHmac(temp, new byte[] {0x01});
       byte[] temp2 = b2sHmac2(temp, chainingKey, new byte[] {0x02});
       byte[] key = b2sHmac2(temp, temp2, new byte[] {0x03});
