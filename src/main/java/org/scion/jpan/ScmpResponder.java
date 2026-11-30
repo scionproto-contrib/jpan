@@ -133,16 +133,22 @@ public class ScmpResponder implements AutoCloseable {
             InetSocketAddress srcAddress = (InetSocketAddress) incoming.receive(buffer);
             buffer.flip();
             if (validate(buffer)) {
-              HeaderConstants.HdrTypes hdrType = ScionHeaderParser.extractNextHeader(buffer);
-              // From here on we use linear reading using the buffer's position() mechanism
-              buffer.position(ScionHeaderParser.extractHeaderLength(buffer));
-              // Check for extension headers.
-              // This should be mostly unnecessary, however we sometimes saw SCMP error headers
-              // wrapped in extensions headers.
-              hdrType = receiveExtensionHeader(buffer, hdrType);
+              try {
+                HeaderConstants.HdrTypes hdrType = ScionHeaderParser.extractNextHeader(buffer);
+                // From here on we use linear reading using the buffer's position() mechanism
+                buffer.position(ScionHeaderParser.extractHeaderLength(buffer));
+                // Check for extension headers.
+                // This should be mostly unnecessary, however we sometimes saw SCMP error headers
+                // wrapped in extensions headers.
+                hdrType = receiveExtensionHeader(buffer, hdrType);
 
-              if (hdrType == HeaderConstants.HdrTypes.SCMP) {
-                return ScionHeaderParser.extractResponsePath(buffer, srcAddress);
+                if (hdrType == HeaderConstants.HdrTypes.SCMP) {
+                  return ScionHeaderParser.extractResponsePath(buffer, srcAddress);
+                }
+              } catch (RuntimeException e) {
+                // Never let a malformed packet stop the responder (and with it the SHIM).
+                log.debug("Dropping malformed packet from {}: {}", srcAddress, e.toString());
+                continue;
               }
               if (shim != null) {
                 shim.forward(buffer, super.channel());

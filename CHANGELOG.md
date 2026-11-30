@@ -174,7 +174,7 @@ TODO
 
 ## 0.9.0 - WIP
 
-- TODO Endhost API version marker: Endhost-API-Server-Version
+- TODO Endhost API version marker: Endhost-API-Version
 - TODO Distinguish border routers by ISD (non-unique interface IDs)
 - TODO What is up with path-services not being listed in SNAP discovery service
 
@@ -189,6 +189,24 @@ TODO
   - By default, only use first page?
   - With special policies, ask for additional pages? How do we specify that? -> Just an option in the Selector or maybe in the ScionService?
 
+
+TODO Snap 
+   - From the scion-sdk, AuthenticateByKeyResponse.Metadata:
+     URL of the endhost API discovery service scoped to the authenticated user.
+     When present and non-empty, the client should use this URL to discover
+     authorised endhost APIs instead of the global discovery service at
+     https://discovery.scion.anapaya.net.
+
+   - FIRST check result.endhostApiDiscoveryUrl, otherwise try default.
+   - fix BR sorting by ISD, that may explain flaky results (contacting wrong BR interface)...
+   - TODO Implement CS-grouping for fallback. E.g. only return one group from bootstrapper?
+   - -> Problem in getFirstHop() on a server:
+       - interface IDs are not unique, so we cannot derive the firstHop IP form the interface ID
+       - border routers  may use different ports for sending/receiving traffic,
+         so we cannot use the underlay address.
+   Solutions:
+       - Enforce the BRs use the same IP/port for send/receive
+
 ### Fixed
 
 - Post 0.8.2 release cleanup.
@@ -199,6 +217,8 @@ TODO
   [#314](https://github.com/scionproto-contrib/jpan/pull/314)
 - Hardened validation of malformed packets.
   [#315](https://github.com/scionproto-contrib/jpan/pull/315)
+- Hardened SCMP responder against malformed packets.
+  [#316](https://github.com/scionproto-contrib/jpan/pull/316)
 
 
 ## [0.8.2] - 2026-11-17
