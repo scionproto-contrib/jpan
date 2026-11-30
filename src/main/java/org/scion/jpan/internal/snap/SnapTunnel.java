@@ -55,6 +55,8 @@ public class SnapTunnel {
 
   private static final byte[] LABEL_MAC1 =
       "mac1----".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+  private static final byte[] LABEL_COOKIE =
+      "cookie--".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
   private static final byte[] INITIAL_CHAIN_KEY =
       new byte[] {
         96,
@@ -151,6 +153,16 @@ public class SnapTunnel {
 
   private static final int MAX_DATAGRAM_SIZE = 65535;
 
+  /**
+   * A cookie from a cookie reply is valid for 120s (the responder rotates its cookie secret every
+   * two minutes); like the WireGuard reference implementation, stop using it 5s early to allow for
+   * latency.
+   */
+  private static final long COOKIE_VALID_NANOS = TimeUnit.SECONDS.toNanos(120 - 5);
+
+  /** Offset of mac2 in a handshake init, i.e. length of the data covered by mac2. */
+  private static final int HANDSHAKE_INIT_MAC2_OFFSET = WireGuardPacket.HANDSHAKE_INIT_LEN - 16;
+
   // Handshake/registration retry timings, mirroring gotatun's timers and the scion-sdk SNAP
   // client. Tests can shorten them with a Builder. Unlike the session lifetime (see nanoClock),
   // these are timeouts of real waits and are measured with System.nanoTime(), so they
@@ -233,7 +245,15 @@ public class SnapTunnel {
   private boolean handshakePending;
   private int handshakeIndex;
   private WireGuardPacket.HandshakeResponse handshakeResponse;
+  // A cookie reply to the pending handshake init, handed over like handshakeResponse. Only the
+  // handshake waiter decrypts it and resends the init.
+  private WireGuardPacket.CookieReply handshakeCookieReply;
   private final ArrayDeque<byte[]> receivedQueue = new ArrayDeque<>();
+
+  // Last cookie received in a cookie reply, used to compute mac2 of handshake inits while the
+  // data plane is under load. Only accessed under the instance lock.
+  private byte[] cookie;
+  private long cookieReceivedNanos;
 
   // Emulated blocking mode for receivePacket() -- see configureBlocking(). The real underlay
   // channel always stays non-blocking at the OS/NIO level; this only controls whether
@@ -491,18 +511,22 @@ public class SnapTunnel {
     final byte[] chainingKey;
     final byte[] hash;
     final byte[] initPacket;
+    // The AAD of the encrypted cookie in a cookie reply to this init.
+    final byte[] mac1;
 
     InitState(
         int localIndex,
         X25519PrivateKeyParameters ephemeralPrivate,
         byte[] chainingKey,
         byte[] hash,
-        byte[] initPacket) {
+        byte[] initPacket,
+        byte[] mac1) {
       this.localIndex = localIndex;
       this.ephemeralPrivate = ephemeralPrivate;
       this.chainingKey = chainingKey;
       this.hash = hash;
       this.initPacket = initPacket;
+      this.mac1 = mac1;
     }
   }
 
@@ -527,6 +551,7 @@ public class SnapTunnel {
             // From now on, processIncoming() ignores responses to earlier inits.
             handshakePending = true;
             handshakeIndex = next.localIndex;
+            handshakeCookieReply = null;
           }
         }
         if (response != null) {
@@ -549,7 +574,7 @@ public class SnapTunnel {
             Math.min(
                 System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(rekeyTimeoutMillis),
                 attemptDeadlineNanos);
-        response = awaitHandshakeResponse(retransmitAtNanos);
+        response = awaitHandshakeResponse(state, retransmitAtNanos);
         if (response != null) {
           completeHandshake(state, response);
           return;
@@ -566,6 +591,7 @@ public class SnapTunnel {
       synchronized (stateLock) {
         handshakePending = false;
         handshakeResponse = null;
+        handshakeCookieReply = null;
       }
     }
   }
@@ -607,7 +633,8 @@ public class SnapTunnel {
       byte[] mac1 = computeMac1(localIndex, noisePayload);
       byte[] initPacket =
           WireGuardPacket.buildHandshakeInit(localIndex, noisePayload, mac1, new byte[16]);
-      return new InitState(localIndex, ephemeralPrivate, chainingKey, hash, initPacket);
+      setMac2(initPacket);
+      return new InitState(localIndex, ephemeralPrivate, chainingKey, hash, initPacket, mac1);
     } catch (InvalidCipherTextException e) {
       throw new SnapHandshakeException("failed to build SNAP handshake initiation", true, e);
     }
@@ -682,17 +709,42 @@ public class SnapTunnel {
    * #processIncoming}. Conversely, data packets read here are queued for {@link #receivePacket}
    * rather than dropped.
    *
+   * <p>If the data plane is under load, it answers the init with a cookie reply (read by either
+   * thread). The init is then resent once, with a mac2 computed from the cookie.
+   *
+   * @param init the handshake init that was sent
    * @param deadlineNanos deadline in terms of {@link System#nanoTime()}
    * @return the response or {@code null} if none arrived before the deadline.
    */
-  private WireGuardPacket.HandshakeResponse awaitHandshakeResponse(long deadlineNanos)
-      throws IOException {
+  private WireGuardPacket.HandshakeResponse awaitHandshakeResponse(
+      InitState init, long deadlineNanos) throws IOException {
     ByteBuffer recv = ByteBuffer.allocate(MAX_DATAGRAM_SIZE);
+    boolean resentWithCookie = false;
     while (true) {
+      WireGuardPacket.CookieReply cookieReply;
       synchronized (stateLock) {
         if (handshakeResponse != null) {
           return handshakeResponse;
         }
+        cookieReply = handshakeCookieReply;
+        handshakeCookieReply = null;
+      }
+      // The data plane is under load and demands a valid mac2: resend this init once with the
+      // cookie. Further retries are left to the retransmissions, which use the stored cookie too.
+      if (cookieReply != null && consumeCookieReply(cookieReply, init.mac1) && !resentWithCookie) {
+        setMac2(init.initPacket);
+        resentWithCookie = true;
+        try {
+          underlay.send(ByteBuffer.wrap(init.initPacket), firstHop);
+          lastSendNanos = nanoClock.getAsLong();
+          log.debug("Received SNAP cookie reply, resent handshake init with mac2");
+        } catch (ClosedChannelException e) {
+          throw e;
+        } catch (IOException e) {
+          // Transient, like a failed retransmission: the next retransmission tries again.
+          log.warn("Failed to resend SNAP handshake initiation: {}", e.getMessage());
+        }
+        continue;
       }
       byte[] wg = readFromDataPlane(recv);
       if (wg != null) {
@@ -754,8 +806,8 @@ public class SnapTunnel {
 
   /**
    * Processes a datagram received from the data plane, regardless of which thread read it. A
-   * handshake response is handed to the pending handshake (if it matches), a data packet is
-   * decrypted.
+   * handshake response or cookie reply is handed to the pending handshake (if it matches), a data
+   * packet is decrypted.
    *
    * @return the decrypted SCION packet, or null if the datagram was not a valid data packet.
    */
@@ -770,6 +822,20 @@ public class SnapTunnel {
           handshakeResponse = response;
         } else {
           log.debug("SNAP receive: ignoring unexpected handshake response");
+          return null;
+        }
+      }
+      handshakeSelector.wakeup();
+      return null;
+    }
+    if (WireGuardPacket.packetType(wg) == WireGuardPacket.TYPE_COOKIE_REPLY) {
+      WireGuardPacket.CookieReply reply = WireGuardPacket.parseCookieReply(wg);
+      synchronized (stateLock) {
+        if (reply != null && handshakePending && reply.receiverIndex == handshakeIndex) {
+          // A newer reply replaces one the waiter has not taken yet.
+          handshakeCookieReply = reply;
+        } else {
+          log.debug("SNAP receive: ignoring unexpected cookie reply");
           return null;
         }
       }
@@ -1058,6 +1124,42 @@ public class SnapTunnel {
 
     byte[] mac1Key = b2sHash(LABEL_MAC1, peerStatic);
     return b2sKeyedMac16(mac1Key, packetWithoutMac);
+  }
+
+  /**
+   * Sets mac2 of the handshake init: MAC(cookie, init[0:offsetof(mac2)]) if a valid cookie is
+   * known, all zeros otherwise.
+   */
+  private void setMac2(byte[] initPacket) {
+    byte[] mac2 = new byte[16];
+    if (cookie != null && nanoClock.getAsLong() - cookieReceivedNanos < COOKIE_VALID_NANOS) {
+      mac2 = b2sKeyedMac16(cookie, Arrays.copyOf(initPacket, HANDSHAKE_INIT_MAC2_OFFSET));
+    } else {
+      cookie = null;
+    }
+    System.arraycopy(mac2, 0, initPacket, HANDSHAKE_INIT_MAC2_OFFSET, 16);
+  }
+
+  /**
+   * Decrypts a cookie reply to the pending handshake init and stores the cookie. The caller has
+   * already checked the receiver index.
+   *
+   * @param reply the cookie reply
+   * @param lastMac1 mac1 of the last handshake init sent, the AAD of the encrypted cookie
+   * @return true if the cookie reply could be decrypted
+   */
+  private boolean consumeCookieReply(WireGuardPacket.CookieReply reply, byte[] lastMac1) {
+    try {
+      // encrypted_cookie = XAEAD(HASH(LABEL_COOKIE || responder.static_public), nonce, cookie,
+      //                          last_sent_msg.mac1)
+      byte[] key = b2sHash(LABEL_COOKIE, peerStatic);
+      cookie = XChaCha20Poly1305.open(key, reply.nonce, reply.encryptedCookie, lastMac1);
+      cookieReceivedNanos = nanoClock.getAsLong();
+      return true;
+    } catch (InvalidCipherTextException e) {
+      log.debug("Ignoring SNAP cookie reply that failed to decrypt");
+      return false;
+    }
   }
 
   private int incrementLocalIndex() {

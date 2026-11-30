@@ -782,4 +782,70 @@ class SnapTunnelTest {
         SnapTunnel.REGISTRATION_MAX_ATTEMPTS, mockSnapService.getRegisterIdentityCallCount());
     assertEquals(0, mockSnapService.getHandshakeInitCount());
   }
+
+  @Test
+  void ensureConnected_underLoad_answersCookieReplyWithMac2() throws IOException {
+    // Under load the data plane answers a handshake init without a valid mac2 with a cookie
+    // reply and drops it. The client must decrypt the cookie and resend the init with
+    // mac2 = MAC(cookie, init[0:offsetof(mac2)]); otherwise the handshake times out.
+    mockSnapService.setUnderLoad(true);
+    SnapTunnel session = newSession();
+
+    long startNanos = System.nanoTime();
+    session.ensureConnected();
+    long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000;
+
+    assertNotNull(session.localTunnelAddress());
+    assertEquals(1, mockSnapService.getCookieReplyCount());
+    assertTrue(elapsedMs < 2000, "expected an immediate retry, took " + elapsedMs + "ms");
+
+    // The tunnel is usable afterwards.
+    byte[] sent = {4, 2};
+    session.sendPacket(sent);
+    session.awaitReadable(2000);
+    ByteBuffer received = ByteBuffer.allocate(1024);
+    assertNotNull(session.receivePacket(received));
+    received.flip();
+    byte[] payload = new byte[received.remaining()];
+    received.get(payload);
+    assertArrayEquals(sent, payload);
+  }
+
+  @Test
+  void rehandshake_underLoad_whileReceivePacketBlocks_answersCookieReply() throws Exception {
+    // The cookie reply may be read by a receivePacket() blocked in another thread. It must be
+    // handed to the handshake, which then resends the init with mac2.
+    AtomicLong now = new AtomicLong(1_000_000_000L);
+    SnapTunnel session = tunnel().nanoClock(now::get).build();
+    session.configureBlocking(true);
+    session.ensureConnected();
+
+    ExecutorService pool = Executors.newSingleThreadExecutor();
+    try {
+      ByteBuffer buffer = ByteBuffer.allocate(1024);
+      Future<InetSocketAddress> future = pool.submit(() -> session.receivePacket(buffer));
+      Thread.sleep(100); // let it actually enter the blocking wait
+
+      mockSnapService.setUnderLoad(true);
+      expireSession(now);
+      long startNanos = System.nanoTime();
+      session.ensureConnected();
+      long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000;
+      assertTrue(elapsedMs < 2000, "re-handshake took " + elapsedMs + "ms");
+      assertEquals(1, mockSnapService.getCookieReplyCount());
+      assertEquals(3, mockSnapService.getHandshakeInitCount());
+      assertEquals(2, mockSnapService.getHandshakeCount());
+
+      byte[] sent = {7, 7};
+      session.sendPacket(sent); // encrypted with (and echoed via) the new session
+      assertNotNull(future.get(5, TimeUnit.SECONDS));
+      buffer.flip();
+      byte[] received = new byte[buffer.remaining()];
+      buffer.get(received);
+      assertArrayEquals(sent, received);
+    } finally {
+      pool.shutdownNow();
+      session.close();
+    }
+  }
 }

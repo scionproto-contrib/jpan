@@ -237,6 +237,9 @@ TODO Snap
 - SNAP: retransmit the handshake initiation and retry identity registration; handshake failures
   now throw `IOException`.
   [#323](https://github.com/scionproto-contrib/jpan/pull/323)
+- SNAP: handle WireGuard cookie replies (mac2) so that handshakes succeed when the data plane
+  is under load.
+  [#TBD](https://github.com/scionproto-contrib/jpan/pull/TBD)
 
 
 ## [0.8.2] - 2026-11-17
