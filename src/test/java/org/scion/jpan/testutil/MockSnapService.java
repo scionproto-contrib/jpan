@@ -159,6 +159,8 @@ public class MockSnapService implements AutoCloseable {
   private long echoCounter;
   private volatile InetSocketAddress clientAddress;
   private final AtomicInteger handshakeCount = new AtomicInteger();
+  // Last encrypted data packet sent to the client, so tests can replay it.
+  private volatile byte[] lastDataReply;
 
   // Every data packet from the client is decrypted, forwarded verbatim to this plain (non-SNAP)
   // address, and whatever comes back is re-encrypted and sent back to the client -- i.e. a real
@@ -309,6 +311,7 @@ public class MockSnapService implements AutoCloseable {
           } else if (type == TYPE_DATA && hasSession()) {
             byte[] reply = relayToNetwork(packet);
             if (reply != null) {
+              lastDataReply = reply;
               dataplaneChannel.send(ByteBuffer.wrap(reply), sender);
               log.debug("Sent SNAP data reply to {}", sender);
             }
@@ -536,6 +539,15 @@ public class MockSnapService implements AutoCloseable {
   /** Number of handshakes this mock has completed. */
   public int getHandshakeCount() {
     return handshakeCount.get();
+  }
+
+  /**
+   * Test hook: returns a copy of the last encrypted WireGuard data packet this mock sent to the
+   * client, or {@code null} if none was sent yet. Lets a test replay a genuine packet.
+   */
+  public byte[] getLastDataReply() {
+    byte[] reply = lastDataReply;
+    return reply == null ? null : Arrays.copyOf(reply, reply.length);
   }
 
   /** Returns the UDP address of the SNAP dataplane. */

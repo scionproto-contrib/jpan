@@ -688,6 +688,11 @@ public class SnapTunnel {
           cur.localIndex);
       return null;
     }
+    // Cheap pre-check before the AEAD; the authoritative check+mark follows after authentication.
+    if (!session.replayWindowWillAccept(packet.counter)) {
+      log.debug("SNAP decrypt: replayed or invalid counter {}", packet.counter);
+      return null;
+    }
     try {
       byte[] result =
           aeadChaCha20Open(
@@ -696,6 +701,14 @@ public class SnapTunnel {
               packet.ciphertext,
               new byte[0],
               packet.ciphertext.length - 16);
+      // Only mark the counter as seen after successful authentication, otherwise forged packets
+      // could advance the window.
+      // markReceived() re-checks atomically, so a concurrent decrypt() of the same packet on
+      // another thread cannot deliver it twice.
+      if (!session.replayWindowMarkReceived(packet.counter)) {
+        log.debug("SNAP decrypt: replayed or invalid counter {}", packet.counter);
+        return null;
+      }
       log.debug("SNAP decrypt: ok, plaintext {} bytes (counter={})", result.length, packet.counter);
       return result;
     } catch (InvalidCipherTextException e) {
@@ -927,6 +940,9 @@ public class SnapTunnel {
     final long establishedAtNanos;
     // Guarded by the SnapTunnel instance lock (see encrypt()).
     long sendNonce;
+    // Each session has its own counter space, hence its own replay window. decrypt() is not
+    // synchronized, so the window is guarded by its own monitor.
+    private final ReplayWindow replayWindow = new ReplayWindow();
 
     Session(
         int localIndex,
@@ -941,6 +957,18 @@ public class SnapTunnel {
       this.recvKey = recvKey;
       this.localTunnelAddress = localTunnelAddress;
       this.establishedAtNanos = establishedAtNanos;
+    }
+
+    boolean replayWindowWillAccept(long counter) {
+      synchronized (replayWindow) {
+        return replayWindow.willAccept(counter);
+      }
+    }
+
+    boolean replayWindowMarkReceived(long counter) {
+      synchronized (replayWindow) {
+        return replayWindow.markReceived(counter);
+      }
     }
   }
 }
