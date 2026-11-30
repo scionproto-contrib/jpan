@@ -219,6 +219,8 @@ TODO Snap
   [#315](https://github.com/scionproto-contrib/jpan/pull/315)
 - Hardened SCMP responder against malformed packets.
   [#316](https://github.com/scionproto-contrib/jpan/pull/316)
+- SNAP: Fix sec/nanosec compare and renew the tunnel session after 120 seconds.
+  [#317](https://github.com/scionproto-contrib/jpan/pull/317)
 
 
 ## [0.8.2] - 2026-11-17

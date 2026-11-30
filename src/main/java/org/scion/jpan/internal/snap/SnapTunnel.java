@@ -27,6 +27,7 @@ import java.nio.channels.Selector;
 import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 import org.bouncycastle.crypto.InvalidCipherTextException;
 import org.bouncycastle.crypto.digests.Blake2sDigest;
 import org.bouncycastle.crypto.macs.HMac;
@@ -122,7 +123,7 @@ public class SnapTunnel {
   /**
    * Re-handshake before the server's REJECT_AFTER_TIME (180s). Use 120s to match REKEY_AFTER_TIME.
    */
-  private static final long REKEY_AFTER_NANOS = java.util.concurrent.TimeUnit.SECONDS.toNanos(120);
+  static final long REKEY_AFTER_NANOS = TimeUnit.SECONDS.toNanos(120);
 
   private final DatagramChannel underlay;
   private final Selector selector;
@@ -145,6 +146,8 @@ public class SnapTunnel {
   private long sendNonce;
   private boolean established;
   private long establishedAtNanos;
+  // Time source for session expiry; replaceable in tests.
+  private LongSupplier nanoClock = System::nanoTime;
   private InetSocketAddress localTunnelAddress;
 
   // Emulated blocking mode for receivePacket() -- see configureBlocking(). The real underlay
@@ -247,13 +250,20 @@ public class SnapTunnel {
     log.debug("Registered identity, PSK share null={}", pskShare == null);
   }
 
+  /** For testing: replaces the time source used to decide when the session must be renewed. */
+  synchronized void setNanoClock(java.util.function.LongSupplier nanoClock) {
+    this.nanoClock = nanoClock;
+  }
+
   public synchronized void ensureConnected() {
     if (established) {
-      long ageSeconds = (System.nanoTime() - establishedAtNanos) / 1_000_000_000L;
-      if (ageSeconds < REKEY_AFTER_NANOS) {
+      long ageNanos = nanoClock.getAsLong() - establishedAtNanos;
+      if (ageNanos < REKEY_AFTER_NANOS) {
         return;
       }
-      log.info("SNAP session expired after {}s, re-handshaking", ageSeconds);
+      log.info(
+          "SNAP session expired after {}s, re-handshaking",
+          TimeUnit.NANOSECONDS.toSeconds(ageNanos));
     }
     established = false;
 
@@ -369,7 +379,7 @@ public class SnapTunnel {
       peerIndex = response.senderIndex;
       sendNonce = 0;
       established = true;
-      establishedAtNanos = System.nanoTime();
+      establishedAtNanos = nanoClock.getAsLong();
       log.info("SNAP tunnel established, assigned address: {}", localTunnelAddress);
     } catch (IOException | InvalidCipherTextException e) {
       throw new ScionRuntimeException("failed to establish SNAP tunnel", e);
