@@ -240,6 +240,9 @@ TODO Snap
 - SNAP: handle WireGuard cookie replies (mac2) so that handshakes succeed when the data plane
   is under load.
   [#324](https://github.com/scionproto-contrib/jpan/pull/324)
+- SNAP: close the tunnel if a re-handshake assigns a different address; send/receive then fail
+  with `SnapTunnelClosedException`.
+  [#TBD](https://github.com/scionproto-contrib/jpan/pull/TBD)
 
 
 ## [0.8.2] - 2026-11-17

@@ -17,8 +17,11 @@ package org.scion.jpan.internal.snap;
 import java.nio.channels.ClosedChannelException;
 
 /**
- * Thrown by every operation on a SNAP tunnel that has been closed for good because an expired
- * session could not be re-established. The cause is the handshake failure that closed the tunnel.
+ * Thrown by every operation on a SNAP tunnel that has been closed for good because its session
+ * could not be re-established, e.g. because the re-handshakes failed for too long or because a
+ * re-handshake yielded a different assigned address. The cause is the handshake failure that closed
+ * the tunnel. It extends {@link ClosedChannelException} so that callers handling a closed {@link
+ * java.nio.channels.DatagramChannel} handle it the same way.
  */
 public class SnapTunnelClosedException extends ClosedChannelException {
 
@@ -28,6 +31,6 @@ public class SnapTunnelClosedException extends ClosedChannelException {
 
   @Override
   public String getMessage() {
-    return "SNAP tunnel closed: session could not be re-established";
+    return "SNAP tunnel closed: " + getCause().getMessage();
   }
 }
