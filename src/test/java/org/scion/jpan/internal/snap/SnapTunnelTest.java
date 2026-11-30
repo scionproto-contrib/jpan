@@ -139,23 +139,35 @@ class SnapTunnelTest {
   }
 
   @Test
-  void receivePacket_payloadLargerThanBuffer_throwsSnapPacketTooLargeException()
-      throws IOException {
-    // Unlike DatagramChannel.receive()'s documented truncate-on-overflow contract, SNAP never
-    // fragments a packet across the tunnel, so there is no usable partial result to truncate to --
-    // receivePacket() must fail clearly instead of throwing an unchecked BufferOverflowException.
+  void receivePacket_payloadLargerThanBuffer_isDropped() throws IOException {
+    // A packet that does not fit into the receive buffer must not abort receive(): any remote
+    // sender could otherwise make receive() throw. The packet is dropped and the next packet that
+    // fits is returned.
+    SnapTunnel session = newSession();
+    session.configureBlocking(true);
+
+    session.sendPacket(new byte[100]); // the default echo relays back exactly these 100 bytes
+    byte[] small = {1, 2, 3, 4, 5};
+    session.sendPacket(small);
+
+    ByteBuffer buffer = ByteBuffer.allocate(50);
+    assertNotNull(session.receivePacket(buffer));
+    buffer.flip();
+    byte[] received = new byte[buffer.remaining()];
+    buffer.get(received);
+    assertArrayEquals(small, received);
+  }
+
+  @Test
+  void receivePacket_payloadLargerThanBuffer_nonBlocking_returnsNull() throws IOException {
     SnapTunnel session = newSession();
 
-    byte[] sent = new byte[100]; // the default echo relays back exactly these 100 bytes
-    session.sendPacket(sent);
+    session.sendPacket(new byte[100]); // the default echo relays back exactly these 100 bytes
     session.awaitReadable(2000);
 
     ByteBuffer tooSmall = ByteBuffer.allocate(50);
-    ScionRuntimeException ex =
-        assertThrows(ScionRuntimeException.class, () -> session.receivePacket(tooSmall));
-    assertTrue(ex.getMessage().contains("100"), "unexpected message: " + ex.getMessage());
-    assertTrue(ex.getMessage().contains("50"), "unexpected message: " + ex.getMessage());
-    assertEquals(0, tooSmall.position(), "buffer must be untouched when rejected");
+    assertNull(session.receivePacket(tooSmall));
+    assertEquals(0, tooSmall.position(), "buffer must be untouched when the packet is dropped");
   }
 
   @Test
