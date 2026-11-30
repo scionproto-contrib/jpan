@@ -227,6 +227,9 @@ TODO Snap
 - SNAP: drop received packets that are larger than the receive buffer instead of throwing
   `ScionRuntimeException` from `receive()`.
   [#319](https://github.com/scionproto-contrib/jpan/pull/319)
+- SNAP: re-handshake no longer races with a concurrent receive, no longer drops queued data
+  packets, and keeps the previous session for in-flight packets.
+  [#TBD](https://github.com/scionproto-contrib/jpan/pull/TBD)
 
 
 ## [0.8.2] - 2026-11-17
