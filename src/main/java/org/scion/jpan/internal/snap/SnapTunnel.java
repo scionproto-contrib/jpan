@@ -26,6 +26,9 @@ import java.nio.channels.SelectionKey;
 import java.nio.channels.Selector;
 import java.security.SecureRandom;
 import java.util.Arrays;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 import org.bouncycastle.crypto.InvalidCipherTextException;
@@ -125,6 +128,13 @@ public class SnapTunnel {
    */
   static final long REKEY_AFTER_NANOS = TimeUnit.SECONDS.toNanos(120);
 
+  /**
+   * Persistent keepalive interval, matching the Rust SNAP client's {@code
+   * PERSISTENT_KEEPALIVE_SECONDS}. Keeps NAT mappings between this client and the SNAP data plane
+   * open even if the application only receives.
+   */
+  static final long DEFAULT_KEEPALIVE_INTERVAL_MILLIS = TimeUnit.SECONDS.toMillis(10);
+
   private final DatagramChannel underlay;
   private final Selector selector;
   private final InetSocketAddress firstHop;
@@ -149,6 +159,15 @@ public class SnapTunnel {
   // Time source for session expiry; replaceable in tests.
   private LongSupplier nanoClock = System::nanoTime;
   private InetSocketAddress localTunnelAddress;
+
+  // Persistent keepalive: once established, an empty (keepalive) data packet is sent whenever
+  // nothing has been sent for keepaliveIntervalNanos. The timer thread is started lazily after the
+  // first handshake and stopped in close().
+  private volatile long keepaliveIntervalNanos =
+      TimeUnit.MILLISECONDS.toNanos(DEFAULT_KEEPALIVE_INTERVAL_MILLIS);
+  private volatile long lastSendNanos;
+  private volatile ScheduledExecutorService keepaliveTimer;
+  private volatile boolean closed;
 
   // Emulated blocking mode for receivePacket() -- see configureBlocking(). The real underlay
   // channel always stays non-blocking at the OS/NIO level; this only controls whether
@@ -221,8 +240,13 @@ public class SnapTunnel {
     return underlay;
   }
 
-  /** Releases the underlay socket and its selector. Safe to call more than once. */
+  /** Releases the underlay socket, its selector and the keepalive timer. Safe to call twice. */
   public void close() {
+    closed = true;
+    ScheduledExecutorService timer = keepaliveTimer;
+    if (timer != null) {
+      timer.shutdownNow();
+    }
     try {
       selector.close();
     } catch (IOException e) {
@@ -310,6 +334,7 @@ public class SnapTunnel {
       }
 
       underlay.send(ByteBuffer.wrap(initPacket), firstHop);
+      lastSendNanos = System.nanoTime();
 
       // The send above implicitly binds an unbound channel -- this is the first point where a
       // caller-supplied (or platform-default-opened) channel's actually resolved address family is
@@ -381,9 +406,88 @@ public class SnapTunnel {
       established = true;
       establishedAtNanos = nanoClock.getAsLong();
       log.info("SNAP tunnel established, assigned address: {}", localTunnelAddress);
+      startKeepaliveTimer();
     } catch (IOException | InvalidCipherTextException e) {
       throw new ScionRuntimeException("failed to establish SNAP tunnel", e);
     }
+  }
+
+  /**
+   * Sets the persistent keepalive interval. Package-private so tests don't have to wait for the
+   * default interval. Takes effect at the latest after the currently scheduled check.
+   */
+  void setKeepaliveInterval(long millis) {
+    if (millis <= 0) {
+      throw new IllegalArgumentException("keepalive interval must be positive: " + millis);
+    }
+    keepaliveIntervalNanos = TimeUnit.MILLISECONDS.toNanos(millis);
+  }
+
+  private void startKeepaliveTimer() {
+    if (keepaliveTimer != null || closed) {
+      return;
+    }
+    ScheduledThreadPoolExecutor timer =
+        new ScheduledThreadPoolExecutor(
+            1,
+            r -> {
+              Thread t = new Thread(r, "SNAP-keepalive-" + firstHop);
+              t.setDaemon(true);
+              return t;
+            });
+    keepaliveTimer = timer;
+    scheduleKeepalive(keepaliveIntervalNanos);
+  }
+
+  private void scheduleKeepalive(long delayNanos) {
+    ScheduledExecutorService timer = keepaliveTimer;
+    if (closed || timer == null) {
+      return;
+    }
+    try {
+      timer.schedule(this::keepaliveTick, delayNanos, TimeUnit.NANOSECONDS);
+    } catch (RejectedExecutionException e) {
+      // close() shut the timer down concurrently.
+    }
+  }
+
+  private void keepaliveTick() {
+    if (closed || !underlay.isOpen()) {
+      ScheduledExecutorService timer = keepaliveTimer;
+      if (timer != null) {
+        timer.shutdown();
+      }
+      return;
+    }
+    long nextDelayNanos = keepaliveIntervalNanos;
+    try {
+      nextDelayNanos = sendKeepaliveIfIdle();
+    } catch (IOException | RuntimeException e) {
+      log.debug("SNAP keepalive failed: {}", e.toString());
+    }
+    scheduleKeepalive(nextDelayNanos);
+  }
+
+  /**
+   * Sends a WireGuard keepalive (data packet with empty plaintext) if nothing was sent for one
+   * keepalive interval. Like WireGuard's persistent keepalive, any outgoing packet resets the idle
+   * time.
+   *
+   * @return nanoseconds until the next check
+   */
+  private synchronized long sendKeepaliveIfIdle() throws IOException {
+    long intervalNanos = keepaliveIntervalNanos;
+    if (!established) {
+      return intervalNanos;
+    }
+    long idleNanos = System.nanoTime() - lastSendNanos;
+    if (idleNanos < intervalNanos) {
+      return intervalNanos - idleNanos;
+    }
+    log.debug("SNAP sending keepalive to {}", firstHop);
+    underlay.send(ByteBuffer.wrap(encrypt(new byte[0])), firstHop);
+    lastSendNanos = System.nanoTime();
+    return intervalNanos;
   }
 
   public synchronized byte[] encrypt(byte[] scionPacket) {
@@ -448,6 +552,9 @@ public class SnapTunnel {
         firstHop,
         underlay.getLocalAddress());
     int sent = underlay.send(ByteBuffer.wrap(wg), firstHop);
+    if (sent > 0) {
+      lastSendNanos = System.nanoTime();
+    }
     // underlay is non-blocking, so send() is all-or-nothing: either the whole encrypted
     // datagram went out (sent == wg.length) or none of it did (sent == 0). Report the SCION-level
     // byte count either way, since that -- not the WireGuard-encrypted wire size -- is what
@@ -502,6 +609,11 @@ public class SnapTunnel {
       byte[] scion = decrypt(wg);
       if (scion == null) {
         log.debug("SNAP receivePacket: decrypt returned null, skipping");
+        continue;
+      }
+      if (scion.length == 0) {
+        // WireGuard keepalive: an authenticated data packet with empty plaintext. Never deliver.
+        log.debug("SNAP receivePacket: received keepalive, skipping");
         continue;
       }
       log.debug("SNAP receivePacket: decrypted {} bytes of SCION payload", scion.length);

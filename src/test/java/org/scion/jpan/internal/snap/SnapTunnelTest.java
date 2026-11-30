@@ -18,6 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -38,6 +39,7 @@ import org.junit.jupiter.api.Test;
 import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.testutil.MockEchoServer;
 import org.scion.jpan.testutil.MockSnapService;
+import org.scion.jpan.testutil.TestUtil;
 
 class SnapTunnelTest {
 
@@ -264,6 +266,87 @@ class SnapTunnelTest {
       assertInstanceOf(ClosedChannelException.class, ex.getCause());
     } finally {
       pool.shutdownNow();
+    }
+  }
+
+  @Test
+  void keepalive_sentWhenIdle() throws IOException {
+    // A receive-only client behind NAT must keep the NAT mapping alive by sending keepalives,
+    // like the Rust client's PERSISTENT_KEEPALIVE_SECONDS.
+    SnapTunnel session = newSession();
+    session.setKeepaliveInterval(50);
+    try {
+      session.ensureConnected();
+      waitForKeepalives(2, 2000);
+      assertTrue(mockSnapService.getKeepaliveCount() >= 2);
+    } finally {
+      session.close();
+    }
+  }
+
+  @Test
+  void keepalive_notSentWhileTrafficFlows() throws IOException {
+    SnapTunnel session = newSession();
+    session.setKeepaliveInterval(300);
+    try {
+      session.ensureConnected();
+      // Sending more often than the keepalive interval resets the idle timer every time.
+      for (int i = 0; i < 15; i++) {
+        session.sendPacket(new byte[] {1});
+        TestUtil.sleep(50);
+      }
+      assertEquals(0, mockSnapService.getKeepaliveCount());
+      // Once idle, keepalives start.
+      waitForKeepalives(1, 2000);
+    } finally {
+      session.close();
+    }
+  }
+
+  @Test
+  void keepalive_stopsAfterClose() throws IOException {
+    SnapTunnel session = newSession();
+    session.setKeepaliveInterval(50);
+    session.ensureConnected();
+    waitForKeepalives(1, 2000);
+    session.close();
+    TestUtil.sleep(100); // let any in-flight keepalive arrive
+    int count = mockSnapService.getKeepaliveCount();
+    TestUtil.sleep(300);
+    assertEquals(count, mockSnapService.getKeepaliveCount());
+  }
+
+  @Test
+  void receivePacket_discardsIncomingKeepalive() throws IOException {
+    SnapTunnel session = newSession();
+    try {
+      session.ensureConnected();
+      mockSnapService.sendKeepaliveToClient();
+      session.awaitReadable(2000);
+
+      ByteBuffer buffer = ByteBuffer.allocate(1024);
+      assertNull(session.receivePacket(buffer), "keepalive must not be delivered as a packet");
+      assertEquals(0, buffer.position());
+
+      // A real packet after the keepalive is still delivered.
+      byte[] sent = {3, 1, 4};
+      session.sendPacket(sent);
+      session.awaitReadable(2000);
+      assertNotNull(session.receivePacket(buffer));
+      assertEquals(sent.length, buffer.position());
+    } finally {
+      session.close();
+    }
+  }
+
+  private void waitForKeepalives(int expected, long timeoutMillis) {
+    long deadline = System.currentTimeMillis() + timeoutMillis;
+    while (mockSnapService.getKeepaliveCount() < expected) {
+      if (System.currentTimeMillis() > deadline) {
+        throw new AssertionError(
+            "expected " + expected + " keepalives, got " + mockSnapService.getKeepaliveCount());
+      }
+      TestUtil.sleep(10);
     }
   }
 }
