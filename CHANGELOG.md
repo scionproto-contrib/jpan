@@ -261,9 +261,8 @@ TODO Snap
 - SNAP: all tunnels (channels) of a `ScionService` share one client identity, like the Rust
   client. Before, every channel generated and registered its own key pair.
   [#331](https://github.com/scionproto-contrib/jpan/pull/331)
-- SNAP: cleanup. SNAP failures are reported with standard exceptions only (`IOException`,
-  `ClosedChannelException`).
-  [#TBD](https://github.com/scionproto-contrib/jpan/pull/TBD)
+- SNAP: cleanup. SNAP failures are reported with standard exceptions only.
+  [#332](https://github.com/scionproto-contrib/jpan/pull/332)
 
 ## [0.8.2] - 2026-11-17
 
