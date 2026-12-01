@@ -15,23 +15,26 @@
 package org.scion.jpan.internal.snap;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.StandardProtocolFamily;
 import java.nio.ByteBuffer;
 import java.nio.channels.DatagramChannel;
 import java.util.Arrays;
+import org.scion.jpan.Path;
 import org.scion.jpan.ScionRuntimeException;
+import org.scion.jpan.internal.Underlay;
 import org.scion.jpan.internal.util.Config;
 
 /**
  * Encapsulates SNAP-tunnel transport for a channel: wraps a {@link SnapTunnel} and dispatches
  * send/receive/close through it instead of a plain UDP underlay.
  *
- * <p>A channel either holds an instance of this class (SNAP mode) or {@code null} (plain UDP
- * underlay) -- that is the only thing a channel needs to know about SNAP; the handshake,
- * encryption, and wire format all stay behind {@link SnapTunnel}.
+ * <p>A channel uses either this {@link Underlay} (SNAP mode) or a plain UDP one -- that is the only
+ * thing a channel needs to know about SNAP; the handshake, encryption, and wire format all stay
+ * behind {@link SnapTunnel}.
  */
-public final class SnapUnderlay {
+public final class SnapUnderlay implements Underlay {
   private final SnapTunnel tunnel;
 
   private SnapUnderlay(SnapTunnel tunnel) {
@@ -87,17 +90,24 @@ public final class SnapUnderlay {
     return new SnapUnderlay(tunnel);
   }
 
-  /** The real, OS-backed channel carrying encrypted SNAP traffic; for selector registration. */
-  public DatagramChannel transportChannel() {
+  /**
+   * The real, OS-backed channel carrying encrypted SNAP traffic, e.g. for selector registration. It
+   * stays non-blocking; blocking mode is emulated, see {@link #configureBlocking}.
+   */
+  @Override
+  public DatagramChannel channel() {
     return tunnel.transportChannel();
   }
 
-  public int send(ByteBuffer buffer) throws IOException {
+  @Override
+  public int send(ByteBuffer buffer, Path path) throws IOException {
+    // All packets go through the tunnel, regardless of the path's first hop.
     byte[] scionPacket = new byte[buffer.remaining()];
     buffer.get(scionPacket);
     return tunnel.sendPacket(scionPacket);
   }
 
+  @Override
   public InetSocketAddress receive(ByteBuffer buffer) throws IOException {
     return tunnel.receivePacket(buffer);
   }
@@ -105,12 +115,32 @@ public final class SnapUnderlay {
   /**
    * @see SnapTunnel#configureBlocking(boolean)
    */
+  @Override
   public void configureBlocking(boolean block) {
     tunnel.configureBlocking(block);
   }
 
+  @Override
   public boolean isBlocking() {
     return tunnel.isBlocking();
+  }
+
+  /** No NAT mapping: it would run STUN probes over the tunnel's socket. */
+  @Override
+  public void onBound() {}
+
+  /**
+   * Not necessary for SNAP, and binding may actually fail because SNAP needs some time to free up
+   * previously used ports.
+   */
+  @Override
+  public boolean usesPortRange() {
+    return false;
+  }
+
+  @Override
+  public InetAddress externalIp() {
+    return null;
   }
 
   /**
@@ -119,7 +149,8 @@ public final class SnapUnderlay {
    * @throws IOException if the handshake failed or the tunnel has been closed, see {@link
    *     SnapTunnel#ensureUsableSession()}.
    */
-  public InetSocketAddress ensureConnectedSourceAddress() throws IOException {
+  @Override
+  public InetSocketAddress sourceAddress(Path path) throws IOException {
     tunnel.ensureUsableSession();
     return tunnel.localTunnelAddress();
   }
@@ -128,10 +159,25 @@ public final class SnapUnderlay {
    * @return the SNAP assigned source address or 'null' if the SNAP connection has not been
    *     established
    */
+  @Override
   public InetSocketAddress currentSourceAddress() {
     return tunnel.localTunnelAddress();
   }
 
+  /**
+   * All packets go through the SNAP tunnel; the client does not know (and does not need) the local
+   * border routers. The first hop of a response path is ignored when sending.
+   */
+  @Override
+  public InetSocketAddress firstHopOfResponse(ByteBuffer buffer, InetSocketAddress srcAddress) {
+    return srcAddress;
+  }
+
+  @Override
+  public void onPacketReceived(InetSocketAddress srcAddress) {}
+
+  /** Closes the tunnel, including its channel. */
+  @Override
   public void close() {
     tunnel.close();
   }

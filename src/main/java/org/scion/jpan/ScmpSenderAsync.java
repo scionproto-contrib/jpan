@@ -219,7 +219,7 @@ public class ScmpSenderAsync implements AutoCloseable {
       try {
         // selector
         // Note: in SNAP mode, `channel` here is the same real channel SnapUnderlay uses for
-        // I/O (see SnapUnderlay.transportChannel()), so registering it is correct either way.
+        // I/O (see SnapUnderlay.channel()), so registering it is correct either way.
         this.selector = super.channel().provider().openSelector();
         super.channel().configureBlocking(false);
         super.channel().register(this.selector, SelectionKey.OP_READ);
@@ -300,7 +300,7 @@ public class ScmpSenderAsync implements AutoCloseable {
     private void receiveAsync() throws IOException {
       // Whether this reads the plain-UDP outer channel or the SNAP tunnel's real transport
       // channel is decided by which one was registered with `selector` in the constructor;
-      // readIncomingScmp()/receiveUnderlay() below dispatch on `snapTunnel == null` either way.
+      // readIncomingScmp()/receiveUnderlay() below go through the channel's Underlay either way.
       while (selector.isOpen() && selector.select() > 0) {
         Iterator<SelectionKey> iter = selector.selectedKeys().iterator();
         while (iter.hasNext()) {
