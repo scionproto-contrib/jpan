@@ -254,7 +254,7 @@ TODO Snap
 - SNAP: code cleanup. A handshake response with an invalid assigned address now fails the
   handshake with `SnapHandshakeException` instead of `ScionRuntimeException`; SNAP HTTP clients
   share one connection pool.
-  [#TBD](https://github.com/scionproto-contrib/jpan/pull/TBD)
+  [#329](https://github.com/scionproto-contrib/jpan/pull/329)
 
 ## [0.8.2] - 2026-11-17
 
