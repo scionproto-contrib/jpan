@@ -197,9 +197,9 @@ abstract class AbstractScionChannel<C extends AbstractScionChannel<?>> implement
     synchronized (stateLock) {
       channel.bind(address);
       localAddress = ((InetSocketAddress) channel.getLocalAddress()).getAddress();
-      // NatMapping's result is never consulted for a SNAP channel (ensureSnapSourceAddress()
-      // always installs an override first), and it would otherwise run STUN probes over the same
-      // socket SnapUnderlay uses for real traffic, racing with it for incoming packets.
+      // NatMapping is never used for a SNAP channel (its source address is the SNAP-assigned one,
+      // see getSourceAddress()), and it would otherwise run STUN probes over the same socket
+      // SnapUnderlay uses for real traffic, racing with it for incoming packets.
       if (service != null && snapUnderlay == null) {
         getNatMapping();
       }

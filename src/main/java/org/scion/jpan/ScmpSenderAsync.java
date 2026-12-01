@@ -219,7 +219,7 @@ public class ScmpSenderAsync implements AutoCloseable {
       try {
         // selector
         // Note: in SNAP mode, `channel` here is the same real channel SnapUnderlay uses for
-        // I/O (see SnapUnderlay.createFor()), so registering it is correct either way.
+        // I/O (see SnapUnderlay.transportChannel()), so registering it is correct either way.
         this.selector = super.channel().provider().openSelector();
         super.channel().configureBlocking(false);
         super.channel().register(this.selector, SelectionKey.OP_READ);
