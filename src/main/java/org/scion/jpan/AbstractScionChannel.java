@@ -640,7 +640,7 @@ abstract class AbstractScionChannel<C extends AbstractScionChannel<?>> implement
     return null;
   }
 
-  private InetSocketAddress getSourceAddress(Path path) {
+  private InetSocketAddress getSourceAddress(Path path) throws IOException {
     // Externally visible address
     if (overrideExternalAddress != null) {
       return overrideExternalAddress;

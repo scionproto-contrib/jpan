@@ -21,12 +21,16 @@ import java.net.InetSocketAddress;
 import java.net.StandardProtocolFamily;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.channels.ClosedByInterruptException;
+import java.nio.channels.ClosedChannelException;
+import java.nio.channels.ClosedSelectorException;
 import java.nio.channels.DatagramChannel;
 import java.nio.channels.SelectionKey;
 import java.nio.channels.Selector;
 import java.security.SecureRandom;
 import java.util.ArrayDeque;
 import java.util.Arrays;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -147,6 +151,37 @@ public class SnapTunnel {
 
   private static final int MAX_DATAGRAM_SIZE = 65535;
 
+  // Handshake/registration retry timings, mirroring gotatun's timers and the scion-sdk SNAP
+  // client. Tests can shorten them with a Builder. Unlike the session lifetime (see nanoClock),
+  // these are timeouts of real waits and are measured with System.nanoTime(), so they
+  // also work while a test freezes or fast-forwards nanoClock.
+
+  /** REKEY_TIMEOUT: a handshake init is retransmitted if no response arrived within this time. */
+  private static final long REKEY_TIMEOUT_MILLIS = TimeUnit.SECONDS.toMillis(5);
+
+  /** REKEY_ATTEMPT_TIME: a single handshake gives up after this time. */
+  private static final long REKEY_ATTEMPT_TIME_MILLIS = TimeUnit.SECONDS.toMillis(90);
+
+  /**
+   * REHANDSHAKE_BUDGET: how long a previously established tunnel keeps trying to re-establish its
+   * session before it is closed for good.
+   */
+  private static final long REHANDSHAKE_BUDGET_MILLIS = TimeUnit.SECONDS.toMillis(600);
+
+  /** Exponential backoff for identity registration: 1s, 1.2s, 1.44s, ..., at most 20s. */
+  private static final long REGISTRATION_MIN_DELAY_MILLIS = TimeUnit.SECONDS.toMillis(1);
+
+  private static final long REGISTRATION_MAX_DELAY_MILLIS = TimeUnit.SECONDS.toMillis(20);
+  private static final double REGISTRATION_BACKOFF_FACTOR = 1.2;
+
+  /** The Rust client uses half of its 10 attempts for the initial registration. */
+  static final int REGISTRATION_MAX_ATTEMPTS = 5;
+
+  private final long rekeyTimeoutMillis;
+  private final long rekeyAttemptTimeMillis;
+  private final long rehandshakeBudgetMillis;
+  private final long registrationMinDelayMillis;
+
   private final DatagramChannel underlay;
   private final Selector selector;
   // Used only by the handshake waiter in ensureConnected() (which runs under the instance lock), so
@@ -164,22 +199,29 @@ public class SnapTunnel {
   private boolean identityRegistered;
 
   private int nextIndex;
-  // Sessions are replaced atomically. `current` is used for sending and receiving, `previous` (the
-  // session before the last re-handshake) only for receiving packets that were in flight.
-  private volatile Session current;
-  private volatile Session previous;
-  private volatile boolean rehandshakeRequested;
-  // Time source for session expiry; replaceable in tests.
-  private volatile LongSupplier nanoClock = System::nanoTime;
+  // The current and the previous session, replaced together so that decrypt() never sees a
+  // mixture of an old and a new pair.
+  private volatile Sessions sessions = Sessions.NONE;
+  // Time source for session expiry; replaceable in tests, see Builder.
+  private final LongSupplier nanoClock;
 
   // Persistent keepalive: once established, an empty (keepalive) data packet is sent whenever
   // nothing has been sent for keepaliveIntervalNanos. The timer thread is started lazily after the
   // first handshake and stopped in close().
-  private volatile long keepaliveIntervalNanos =
-      TimeUnit.MILLISECONDS.toNanos(DEFAULT_KEEPALIVE_INTERVAL_MILLIS);
+  private final long keepaliveIntervalNanos;
   private volatile long lastSendNanos;
   private volatile ScheduledExecutorService keepaliveTimer;
-  private volatile boolean closed;
+  // Counted down by close(), which also happens when the tunnel is closed for good (see
+  // closedCause). Afterwards, the keepalive timer stops and ensureConnected() throws. A
+  // registration
+  // backoff waits on it, so that close() ends the backoff at once.
+  private final CountDownLatch closedLatch = new CountDownLatch(1);
+  // Non-null if the tunnel was closed for good because its session could not be re-established;
+  // always written before closedLatch is counted down.
+  private volatile SnapHandshakeException closedCause;
+  // Start (System.nanoTime()) of the current series of failed re-handshakes, or -1 if there is
+  // none. Guarded by the instance lock.
+  private long rehandshakeStartNanos = -1;
 
   // Guards the handshake hand-over and the receive queue below. Unlike the instance lock (held
   // during a whole handshake), this lock is only ever held briefly, so a receivePacket() thread can
@@ -209,9 +251,29 @@ public class SnapTunnel {
       InetSocketAddress firstHop,
       byte[] peerStatic,
       SnapControlClient snapControlClient) {
+    this(builder(firstHop, peerStatic).underlay(underlay).controlClient(snapControlClient));
+  }
+
+  /** For testing: see {@link Builder}. */
+  static Builder builder(InetSocketAddress firstHop, byte[] peerStatic) {
+    return new Builder(firstHop, peerStatic);
+  }
+
+  private SnapTunnel(Builder builder) {
+    this.firstHop = builder.firstHop;
+    this.peerStatic = builder.peerStatic;
+    this.snapControlClient = builder.controlClient;
+    this.nanoClock = builder.nanoClock;
+    this.keepaliveIntervalNanos = TimeUnit.MILLISECONDS.toNanos(builder.keepaliveIntervalMillis);
+    this.rekeyTimeoutMillis = builder.rekeyTimeoutMillis;
+    this.rekeyAttemptTimeMillis = builder.rekeyAttemptTimeMillis;
+    this.rehandshakeBudgetMillis = builder.rehandshakeBudgetMillis;
+    this.registrationMinDelayMillis = builder.registrationMinDelayMillis;
     try {
       this.underlay =
-          underlay != null ? underlay : DatagramChannel.open(StandardProtocolFamily.INET);
+          builder.underlay != null
+              ? builder.underlay
+              : DatagramChannel.open(StandardProtocolFamily.INET);
       this.underlay.configureBlocking(false);
       this.selector = Selector.open();
       this.underlay.register(this.selector, SelectionKey.OP_READ);
@@ -220,9 +282,6 @@ public class SnapTunnel {
     } catch (IOException e) {
       throw new ScionRuntimeException("failed to open SNAP underlay socket", e);
     }
-    this.firstHop = firstHop;
-    this.peerStatic = peerStatic;
-    this.snapControlClient = snapControlClient;
   }
 
   /**
@@ -244,15 +303,15 @@ public class SnapTunnel {
    * {@code receive()} returning {@code null} doesn't mean no data will ever arrive.
    */
   public void awaitReadable(long timeoutMillis) throws IOException {
-    if (!selector.isOpen()) {
-      return;
-    }
-    // If close() runs concurrently, Selector.close() wakes this blocked select() immediately
-    // (per its javadoc) rather than waiting out the timeout -- so afterward the selector may
-    // already be closed, hence the isOpen() check before touching selectedKeys().
-    selector.select(Math.max(1, timeoutMillis));
-    if (selector.isOpen()) {
+    try {
+      // If close() runs concurrently, Selector.close() wakes this blocked select() immediately
+      // (per its javadoc) rather than waiting out the timeout.
+      selector.select(Math.max(1, timeoutMillis));
       selector.selectedKeys().clear();
+    } catch (ClosedSelectorException e) {
+      // The tunnel was closed before or during the select(). Return, like after a wakeup; the next
+      // receive throws ClosedChannelException. Checking isOpen() first would not help, because
+      // close() may run between the check and the select().
     }
   }
 
@@ -266,9 +325,12 @@ public class SnapTunnel {
     return underlay;
   }
 
-  /** Releases the underlay socket, its selectors and the keepalive timer. Safe to call twice. */
+  /**
+   * Releases the underlay socket, its selectors and the keepalive timer. Safe to call twice.
+   * Afterwards, {@link #ensureConnected()} throws {@link ClosedChannelException}.
+   */
   public void close() {
-    closed = true;
+    closedLatch.countDown();
     ScheduledExecutorService timer = keepaliveTimer;
     if (timer != null) {
       timer.shutdownNow();
@@ -290,55 +352,227 @@ public class SnapTunnel {
     }
   }
 
-  private void ensureIdentityRegistered() {
+  /**
+   * Closes the tunnel for good after its session could not be re-established. Like {@link
+   * #close()}, this stops the keepalive timer and releases the underlay, so that a concurrently
+   * blocked {@link #receivePacket} terminates; later calls throw {@link SnapTunnelClosedException}.
+   */
+  private void closeForGood(SnapHandshakeException cause) {
+    closedCause = cause;
+    close();
+  }
+
+  /**
+   * @throws SnapTunnelClosedException if the tunnel has been closed for good.
+   * @throws ClosedChannelException if the tunnel has been closed with {@link #close()}.
+   */
+  private void ensureOpen() throws ClosedChannelException {
+    if (isClosed()) {
+      SnapHandshakeException cause = closedCause;
+      throw cause != null ? new SnapTunnelClosedException(cause) : new ClosedChannelException();
+    }
+  }
+
+  private void ensureIdentityRegistered() throws IOException {
     if (identityRegistered) {
       return;
     }
-    localStaticPrivate = new X25519PrivateKeyParameters(random);
-    localStaticPublic = localStaticPrivate.generatePublicKey().getEncoded();
-    byte[] pskShare =
-        snapControlClient != null
-            ? snapControlClient.registerSnapTunIdentity(localStaticPublic, null)
-            : null;
+    if (localStaticPrivate == null) {
+      localStaticPrivate = new X25519PrivateKeyParameters(random);
+      localStaticPublic = localStaticPrivate.generatePublicKey().getEncoded();
+    }
+    byte[] pskShare = snapControlClient != null ? registerIdentityWithRetries() : null;
     presharedKey = pskShare == null ? new byte[32] : pskShare;
     identityRegistered = true;
     log.debug("Registered identity, PSK share null={}", pskShare == null);
   }
 
-  /** For testing: replaces the time source used to decide when the session must be renewed. */
-  synchronized void setNanoClock(LongSupplier nanoClock) {
-    this.nanoClock = nanoClock;
+  /** Like the Rust client, retries every failure with exponential backoff. */
+  private byte[] registerIdentityWithRetries() throws IOException {
+    long delayMillis = registrationMinDelayMillis;
+    for (int attempt = 1; ; attempt++) {
+      try {
+        return snapControlClient.registerSnapTunIdentity(localStaticPublic, null);
+      } catch (ScionRuntimeException e) {
+        if (attempt >= REGISTRATION_MAX_ATTEMPTS) {
+          throw new SnapHandshakeException(
+              "SNAP identity registration failed after " + attempt + " attempts", false, e);
+        }
+        log.warn(
+            "SNAP identity registration failed (attempt {}), retrying in {}ms: {}",
+            attempt,
+            delayMillis,
+            e.getMessage());
+      }
+      try {
+        // Unlike Thread.sleep(), this returns as soon as close() is called; ensureOpen() then
+        // throws.
+        closedLatch.await(delayMillis, TimeUnit.MILLISECONDS);
+      } catch (InterruptedException e) {
+        // await() cleared the interrupt status. Restore it: like an interruptible NIO channel, a
+        // ClosedByInterruptException leaves the thread's interrupt status set.
+        Thread.currentThread().interrupt();
+        close();
+        throw new ClosedByInterruptException();
+      }
+      ensureOpen();
+      delayMillis =
+          Math.min(
+              (long) (delayMillis * REGISTRATION_BACKOFF_FACTOR), REGISTRATION_MAX_DELAY_MILLIS);
+    }
   }
 
-  /** Test hook: makes the next {@link #ensureConnected()} perform a re-handshake. */
-  void requestRehandshake() {
-    rehandshakeRequested = true;
+  /** Whether the tunnel has been closed, either explicitly or for good. */
+  boolean isClosed() {
+    return closedLatch.getCount() == 0;
   }
 
   /**
    * Performs the (re-)handshake if there is no session yet or if the current one is due for rekey.
    * The current session stays usable for receiving (and the previous one for packets in flight)
    * until the new one is established; packets arriving meanwhile are not lost.
+   *
+   * <p>A handshake retransmits a fresh handshake initiation every {@code REKEY_TIMEOUT_MILLIS} (5
+   * s) until a response arrives or {@code REKEY_ATTEMPT_TIME_MILLIS} (90 s) have elapsed. Failure
+   * semantics follow the Rust SNAP client:
+   *
+   * <ul>
+   *   <li>Initial connect: a failure throws {@link SnapHandshakeException}; the tunnel stays usable
+   *       and the next call starts a new handshake.
+   *   <li>Re-handshake: a failure throws {@link SnapHandshakeException} and the next call (or
+   *       keepalive tick) tries again, until the failures have lasted for {@code
+   *       REHANDSHAKE_BUDGET_MILLIS} (600 s) or a failure is permanent. Then the tunnel is closed
+   *       for good (like {@link #close()}) and every subsequent call throws {@link
+   *       SnapTunnelClosedException}.
+   * </ul>
+   *
+   * @throws SnapHandshakeException if the handshake or identity registration failed.
+   * @throws SnapTunnelClosedException if the tunnel has been closed for good.
+   * @throws IOException on other I/O errors, e.g. {@link ClosedChannelException} if the tunnel has
+   *     been closed.
    */
-  public synchronized void ensureConnected() {
-    Session session = current;
+  public synchronized void ensureConnected() throws IOException {
+    ensureOpen();
+    Session session = sessions.current;
     if (session != null) {
-      if (!rehandshakeRequested) {
-        long ageNanos = nanoClock.getAsLong() - session.establishedAtNanos;
-        if (ageNanos < REKEY_AFTER_NANOS) {
+      long ageNanos = nanoClock.getAsLong() - session.establishedAtNanos;
+      if (ageNanos < REKEY_AFTER_NANOS) {
+        return;
+      }
+      log.info(
+          "SNAP session expired after {}s, re-handshaking",
+          TimeUnit.NANOSECONDS.toSeconds(ageNanos));
+    }
+
+    long attemptStartNanos = System.nanoTime();
+    try {
+      handshake();
+      rehandshakeStartNanos = -1;
+    } catch (SnapHandshakeException e) {
+      if (session != null) {
+        if (rehandshakeStartNanos == -1) {
+          rehandshakeStartNanos = attemptStartNanos;
+        }
+        long failingMillis =
+            TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - rehandshakeStartNanos);
+        if (e.isPermanent() || failingMillis >= rehandshakeBudgetMillis) {
+          log.error("Cannot re-establish SNAP tunnel, closing it: {}", e.getMessage());
+          closeForGood(e);
+        }
+      }
+      throw e;
+    }
+  }
+
+  /** Holds the initiator state of one handshake initiation. */
+  private static class InitState {
+    final int localIndex;
+    final X25519PrivateKeyParameters ephemeralPrivate;
+    final byte[] chainingKey;
+    final byte[] hash;
+    final byte[] initPacket;
+
+    InitState(
+        int localIndex,
+        X25519PrivateKeyParameters ephemeralPrivate,
+        byte[] chainingKey,
+        byte[] hash,
+        byte[] initPacket) {
+      this.localIndex = localIndex;
+      this.ephemeralPrivate = ephemeralPrivate;
+      this.chainingKey = chainingKey;
+      this.hash = hash;
+      this.initPacket = initPacket;
+    }
+  }
+
+  private void handshake() throws IOException {
+    ensureIdentityRegistered();
+
+    long attemptDeadlineNanos =
+        System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(rekeyAttemptTimeMillis);
+    IOException lastSendError = null;
+    InitState state = null;
+    try {
+      for (int attempt = 1; ; attempt++) {
+        // Like WireGuard, every retransmission is a fresh handshake initiation with a new sender
+        // index and ephemeral key.
+        InitState next = buildHandshakeInit();
+        WireGuardPacket.HandshakeResponse response;
+        synchronized (stateLock) {
+          // A response to the previous init may have been handed over just after its wait timed
+          // out. Use it instead of discarding it.
+          response = handshakeResponse;
+          if (response == null) {
+            // From now on, processIncoming() ignores responses to earlier inits.
+            handshakePending = true;
+            handshakeIndex = next.localIndex;
+          }
+        }
+        if (response != null) {
+          completeHandshake(state, response);
           return;
         }
-        log.info(
-            "SNAP session expired after {}s, re-handshaking",
-            TimeUnit.NANOSECONDS.toSeconds(ageNanos));
-      } else {
-        log.info("SNAP re-handshake requested");
+        state = next;
+        try {
+          underlay.send(ByteBuffer.wrap(state.initPacket), firstHop);
+          lastSendNanos = nanoClock.getAsLong();
+          checkIPv4Bound();
+        } catch (ClosedChannelException | SnapHandshakeException e) {
+          throw e;
+        } catch (IOException e) {
+          // A transient error, e.g. network unreachable: wait until the retransmission is due.
+          log.warn("Failed to send SNAP handshake initiation: {}", e.getMessage());
+          lastSendError = e;
+        }
+        long retransmitAtNanos =
+            Math.min(
+                System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(rekeyTimeoutMillis),
+                attemptDeadlineNanos);
+        response = awaitHandshakeResponse(retransmitAtNanos);
+        if (response != null) {
+          completeHandshake(state, response);
+          return;
+        }
+        if (System.nanoTime() - attemptDeadlineNanos >= 0) {
+          throw new SnapHandshakeException(
+              "timed out waiting for SNAP handshake response after " + attempt + " attempts",
+              false,
+              lastSendError);
+        }
+        log.debug("No SNAP handshake response (attempt {}), retransmitting", attempt);
+      }
+    } finally {
+      synchronized (stateLock) {
+        handshakePending = false;
+        handshakeResponse = null;
       }
     }
-    rehandshakeRequested = false;
+  }
 
+  /** Builds a fresh handshake initiation with a new sender index and ephemeral key. */
+  private InitState buildHandshakeInit() throws SnapHandshakeException {
     try {
-      ensureIdentityRegistered();
       X25519PublicKeyParameters peerStaticPublic = new X25519PublicKeyParameters(peerStatic, 0);
 
       int localIndex = incrementLocalIndex();
@@ -373,40 +607,33 @@ public class SnapTunnel {
       byte[] mac1 = computeMac1(localIndex, noisePayload);
       byte[] initPacket =
           WireGuardPacket.buildHandshakeInit(localIndex, noisePayload, mac1, new byte[16]);
-      synchronized (stateLock) {
-        handshakePending = true;
-        handshakeIndex = localIndex;
-        handshakeResponse = null;
-      }
-      WireGuardPacket.HandshakeResponse response;
-      try {
-        underlay.send(ByteBuffer.wrap(initPacket), firstHop);
-        lastSendNanos = nanoClock.getAsLong();
-        checkIPv4Bound();
-        response = awaitHandshakeResponse();
-      } finally {
-        synchronized (stateLock) {
-          handshakePending = false;
-          handshakeResponse = null;
-        }
-      }
+      return new InitState(localIndex, ephemeralPrivate, chainingKey, hash, initPacket);
+    } catch (InvalidCipherTextException e) {
+      throw new SnapHandshakeException("failed to build SNAP handshake initiation", true, e);
+    }
+  }
 
+  private void completeHandshake(InitState state, WireGuardPacket.HandshakeResponse response)
+      throws SnapHandshakeException {
+    try {
+      byte[] hash = state.hash;
+      byte[] chainingKey = state.chainingKey;
       byte[] responseEphemeral = Arrays.copyOfRange(response.noisePayload68, 0, 32);
       byte[] responseSocketAddrCipher = Arrays.copyOfRange(response.noisePayload68, 32, 68);
       X25519PublicKeyParameters responseEphemeralPublic =
           new X25519PublicKeyParameters(responseEphemeral, 0);
 
       hash = b2sHash(hash, responseEphemeral);
-      temp = b2sHmac(chainingKey, responseEphemeral);
+      byte[] temp = b2sHmac(chainingKey, responseEphemeral);
       chainingKey = b2sHmac(temp, new byte[] {0x01});
-      temp = b2sHmac(chainingKey, diffieHellman(ephemeralPrivate, responseEphemeralPublic));
+      temp = b2sHmac(chainingKey, diffieHellman(state.ephemeralPrivate, responseEphemeralPublic));
       chainingKey = b2sHmac(temp, new byte[] {0x01});
       temp = b2sHmac(chainingKey, diffieHellman(localStaticPrivate, responseEphemeralPublic));
       chainingKey = b2sHmac(temp, new byte[] {0x01});
       temp = b2sHmac(chainingKey, presharedKey);
       chainingKey = b2sHmac(temp, new byte[] {0x01});
       byte[] temp2 = b2sHmac2(temp, chainingKey, new byte[] {0x02});
-      key = b2sHmac2(temp, temp2, new byte[] {0x03});
+      byte[] key = b2sHmac2(temp, temp2, new byte[] {0x03});
       hash = b2sHash(hash, temp2);
 
       byte[] assignedSockAddr = aeadChaCha20Open(key, 0, responseSocketAddrCipher, hash, 20);
@@ -417,19 +644,19 @@ public class SnapTunnel {
       byte[] recvKey = b2sHmac2(temp1, sendKey, new byte[] {0x02});
       Session next =
           new Session(
-              localIndex,
+              state.localIndex,
               response.senderIndex,
               sendKey,
               recvKey,
               localTunnelAddress,
               nanoClock.getAsLong());
       // Keep the replaced session for decrypting packets that are still in flight.
-      previous = current;
-      current = next;
+      sessions = new Sessions(next, sessions.current);
       log.info("SNAP tunnel established, assigned address: {}", localTunnelAddress);
       startKeepaliveTimer();
-    } catch (IOException | InvalidCipherTextException e) {
-      throw new ScionRuntimeException("failed to establish SNAP tunnel", e);
+    } catch (InvalidCipherTextException e) {
+      // The response could not be authenticated, e.g. wrong server key or PSK.
+      throw new SnapHandshakeException("failed to establish SNAP tunnel", true, e);
     }
   }
 
@@ -441,20 +668,26 @@ public class SnapTunnel {
     // SNAP's dataplane is IPv4-only, so failing fast here with a clear error beats silently waiting
     // out the receive-timeout for a handshake response that an IPv6-bound socket will never see.
     InetSocketAddress boundAddress = (InetSocketAddress) underlay.getLocalAddress();
-    if (boundAddress.getAddress() instanceof Inet6Address) {
-      throw new ScionRuntimeException(
-          "SNAP requires an IPv4 socket, but the underlay channel is bound to " + boundAddress);
+    if (boundAddress != null && boundAddress.getAddress() instanceof Inet6Address) {
+      throw new SnapHandshakeException(
+          "SNAP requires an IPv4 socket, but the underlay channel is bound to " + boundAddress,
+          true,
+          null);
     }
   }
 
   /**
-   * Waits for the response to the pending handshake. A concurrent {@link #receivePacket} may read
-   * the response from the underlay, in which case it hands it over via {@link #processIncoming}.
-   * Conversely, data packets read here are queued for {@link #receivePacket} rather than dropped.
+   * Waits for the response to the pending handshake init. A concurrent {@link #receivePacket} may
+   * read the response from the underlay, in which case it hands it over via {@link
+   * #processIncoming}. Conversely, data packets read here are queued for {@link #receivePacket}
+   * rather than dropped.
+   *
+   * @param deadlineNanos deadline in terms of {@link System#nanoTime()}
+   * @return the response or {@code null} if none arrived before the deadline.
    */
-  private WireGuardPacket.HandshakeResponse awaitHandshakeResponse() throws IOException {
+  private WireGuardPacket.HandshakeResponse awaitHandshakeResponse(long deadlineNanos)
+      throws IOException {
     ByteBuffer recv = ByteBuffer.allocate(MAX_DATAGRAM_SIZE);
-    long deadlineNanos = nanoClock.getAsLong() + TimeUnit.SECONDS.toNanos(5);
     while (true) {
       synchronized (stateLock) {
         if (handshakeResponse != null) {
@@ -469,17 +702,24 @@ public class SnapTunnel {
         }
         continue;
       }
-      long remainingNanos = deadlineNanos - nanoClock.getAsLong();
+      long remainingNanos = deadlineNanos - System.nanoTime();
       if (remainingNanos <= 0) {
-        throw new IOException("timed out waiting for SNAP handshake response");
+        return null;
       }
       // Blocks (no busy-polling) until data arrives, a concurrent receivePacket() hands over the
       // response (and wakes this selector), or the deadline is reached.
-      if (handshakeSelector.isOpen()) {
+      try {
         handshakeSelector.select(Math.max(1, TimeUnit.NANOSECONDS.toMillis(remainingNanos)));
-        if (handshakeSelector.isOpen()) {
-          handshakeSelector.selectedKeys().clear();
-        }
+        handshakeSelector.selectedKeys().clear();
+      } catch (ClosedSelectorException e) {
+        // close() ran concurrently. Report it as a checked exception, like the underlay would.
+        throw new ClosedChannelException();
+      }
+      // Selector.select() returns immediately while the interrupt status is set, so stop here
+      // instead of spinning until the deadline (consistent with receivePacket()).
+      if (Thread.currentThread().isInterrupted()) {
+        close();
+        throw new ClosedByInterruptException();
       }
     }
   }
@@ -557,19 +797,8 @@ public class SnapTunnel {
     }
   }
 
-  /**
-   * Sets the persistent keepalive interval. Package-private so tests don't have to wait for the
-   * default interval. Takes effect at the latest after the currently scheduled check.
-   */
-  void setKeepaliveInterval(long millis) {
-    if (millis <= 0) {
-      throw new IllegalArgumentException("keepalive interval must be positive: " + millis);
-    }
-    keepaliveIntervalNanos = TimeUnit.MILLISECONDS.toNanos(millis);
-  }
-
   private void startKeepaliveTimer() {
-    if (keepaliveTimer != null || closed) {
+    if (keepaliveTimer != null || isClosed()) {
       return;
     }
     ScheduledThreadPoolExecutor timer =
@@ -586,7 +815,7 @@ public class SnapTunnel {
 
   private void scheduleKeepalive(long delayNanos) {
     ScheduledExecutorService timer = keepaliveTimer;
-    if (closed || timer == null) {
+    if (isClosed() || timer == null) {
       return;
     }
     try {
@@ -597,7 +826,7 @@ public class SnapTunnel {
   }
 
   private void keepaliveTick() {
-    if (closed || !underlay.isOpen()) {
+    if (isClosed() || !underlay.isOpen()) {
       ScheduledExecutorService timer = keepaliveTimer;
       if (timer != null) {
         timer.shutdown();
@@ -608,7 +837,14 @@ public class SnapTunnel {
     try {
       nextDelayNanos = sendKeepaliveIfIdle();
     } catch (IOException | RuntimeException e) {
-      // Includes a failed session renewal; the next tick tries again.
+      if (isClosed()) {
+        // close() was called concurrently, or the failed re-handshake closed the tunnel for good
+        // (already logged by ensureConnected()). Either way the timer has been shut down.
+        log.debug("SNAP keepalive stopped: {}", e.toString());
+        return;
+      }
+      // Includes a failed session renewal (after its retransmissions); the next tick tries again
+      // until the re-handshake budget is spent.
       log.warn("SNAP keepalive failed: {}", e.toString());
     }
     scheduleKeepalive(nextDelayNanos);
@@ -623,7 +859,7 @@ public class SnapTunnel {
    */
   private synchronized long sendKeepaliveIfIdle() throws IOException {
     long intervalNanos = keepaliveIntervalNanos;
-    Session session = current;
+    Session session = sessions.current;
     if (session == null) {
       return intervalNanos;
     }
@@ -632,6 +868,8 @@ public class SnapTunnel {
       // application, e.g. one blocked in receivePacket(), never does, so without this the session
       // would expire and the keepalives would be sent with keys the data plane rejects. The
       // handshake init counts as outgoing traffic, so no keepalive is needed afterwards.
+      // With retransmissions, this may hold the instance lock for up to rekeyAttemptTimeMillis;
+      // a failure is retried on the next tick, until the tunnel is closed for good.
       ensureConnected();
       return intervalNanos;
     }
@@ -646,7 +884,7 @@ public class SnapTunnel {
   }
 
   public synchronized byte[] encrypt(byte[] scionPacket) {
-    Session session = current;
+    Session session = sessions.current;
     if (session == null) {
       throw new IllegalStateException("SNAP tunnel not connected");
     }
@@ -662,8 +900,9 @@ public class SnapTunnel {
   // Not `synchronized`: it is called by receivePacket() while another thread may hold the instance
   // lock for a whole handshake. It only reads the (immutable, volatile) session references.
   public byte[] decrypt(byte[] wireguardPacket) {
-    Session cur = current;
-    Session prev = previous;
+    Sessions both = sessions;
+    Session cur = both.current;
+    Session prev = both.previous;
     if (cur == null) {
       log.debug("SNAP decrypt: not established");
       return null;
@@ -718,7 +957,7 @@ public class SnapTunnel {
   }
 
   public InetSocketAddress localTunnelAddress() {
-    Session session = current;
+    Session session = sessions.current;
     return session == null ? null : session.localTunnelAddress;
   }
 
@@ -748,6 +987,16 @@ public class SnapTunnel {
   // sendPacket() call -- a plain DatagramChannel allows one concurrent reader and one writer.
   public InetSocketAddress receivePacket(ByteBuffer buffer) throws IOException {
     ensureConnected();
+    try {
+      return receiveConnected(buffer);
+    } catch (ClosedChannelException e) {
+      // The tunnel may have been closed for good while this call was blocked.
+      SnapHandshakeException cause = closedCause;
+      throw cause != null ? new SnapTunnelClosedException(cause) : e;
+    }
+  }
+
+  private InetSocketAddress receiveConnected(ByteBuffer buffer) throws IOException {
     ByteBuffer underlayBuf = ByteBuffer.allocate(MAX_DATAGRAM_SIZE);
     while (true) {
       // Packets that a concurrent handshake read from the underlay come first.
@@ -768,7 +1017,7 @@ public class SnapTunnel {
           // spinning this loop instead of terminating.
           if (Thread.currentThread().isInterrupted()) {
             close();
-            throw new java.nio.channels.ClosedByInterruptException();
+            throw new ClosedByInterruptException();
           }
           continue;
         }
@@ -931,6 +1180,21 @@ public class SnapTunnel {
   }
 
   /** Keys and indices of one established WireGuard session. */
+  /**
+   * The current session, used for sending and receiving, and the previous one (the session before
+   * the last re-handshake), used only for receiving packets that were in flight.
+   */
+  private static final class Sessions {
+    static final Sessions NONE = new Sessions(null, null);
+    final Session current;
+    final Session previous;
+
+    Sessions(Session current, Session previous) {
+      this.current = current;
+      this.previous = previous;
+    }
+  }
+
   private static final class Session {
     final int localIndex;
     final int peerIndex;
@@ -969,6 +1233,81 @@ public class SnapTunnel {
       synchronized (replayWindow) {
         return replayWindow.markReceived(counter);
       }
+    }
+  }
+
+  /**
+   * For testing: creates a tunnel with a replaceable clock and shortened timings, so that tests
+   * don't have to wait for the defaults. The defaults are those of the public constructor.
+   */
+  static final class Builder {
+    private final InetSocketAddress firstHop;
+    private final byte[] peerStatic;
+    private DatagramChannel underlay;
+    private SnapControlClient controlClient;
+    private LongSupplier nanoClock = System::nanoTime;
+    private long keepaliveIntervalMillis = DEFAULT_KEEPALIVE_INTERVAL_MILLIS;
+    private long rekeyTimeoutMillis = REKEY_TIMEOUT_MILLIS;
+    private long rekeyAttemptTimeMillis = REKEY_ATTEMPT_TIME_MILLIS;
+    private long rehandshakeBudgetMillis = REHANDSHAKE_BUDGET_MILLIS;
+    private long registrationMinDelayMillis = REGISTRATION_MIN_DELAY_MILLIS;
+
+    private Builder(InetSocketAddress firstHop, byte[] peerStatic) {
+      this.firstHop = firstHop;
+      this.peerStatic = peerStatic;
+    }
+
+    /** See {@link SnapTunnel#SnapTunnel}; default: a fresh channel. */
+    Builder underlay(DatagramChannel underlay) {
+      this.underlay = underlay;
+      return this;
+    }
+
+    /** Default: none, i.e. no identity registration. */
+    Builder controlClient(SnapControlClient controlClient) {
+      this.controlClient = controlClient;
+      return this;
+    }
+
+    /**
+     * Time source used to decide when the session must be renewed and when a keepalive is due;
+     * default: {@link System#nanoTime()}.
+     */
+    Builder nanoClock(LongSupplier nanoClock) {
+      this.nanoClock = nanoClock;
+      return this;
+    }
+
+    Builder keepaliveInterval(long millis) {
+      if (millis <= 0) {
+        throw new IllegalArgumentException("keepalive interval must be positive: " + millis);
+      }
+      this.keepaliveIntervalMillis = millis;
+      return this;
+    }
+
+    Builder rekeyTimeout(long millis) {
+      this.rekeyTimeoutMillis = millis;
+      return this;
+    }
+
+    Builder rekeyAttemptTime(long millis) {
+      this.rekeyAttemptTimeMillis = millis;
+      return this;
+    }
+
+    Builder rehandshakeBudget(long millis) {
+      this.rehandshakeBudgetMillis = millis;
+      return this;
+    }
+
+    Builder registrationMinDelay(long millis) {
+      this.registrationMinDelayMillis = millis;
+      return this;
+    }
+
+    SnapTunnel build() {
+      return new SnapTunnel(this);
     }
   }
 }

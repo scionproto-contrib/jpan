@@ -16,6 +16,7 @@ package org.scion.jpan.internal.snap;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.StandardProtocolFamily;
@@ -67,9 +68,12 @@ class SnapTunnelWhiteboxTest {
 
   @Test
   void ensureConnected_renewsSessionAfterRekeyTime() throws Exception {
-    SnapTunnel session = newSession();
     AtomicLong now = new AtomicLong(1_000_000_000L);
-    session.setNanoClock(now::get);
+    SnapTunnel session =
+        SnapTunnel.builder(
+                mockSnapService.getDataplaneAddress(), mockSnapService.getStaticPublicKey())
+            .nanoClock(now::get)
+            .build();
     try {
       session.ensureConnected();
       assertEquals(1, mockSnapService.getHandshakeInitCount());
@@ -115,7 +119,7 @@ class SnapTunnelWhiteboxTest {
   }
 
   @Test
-  void decrypt_unparseablePacket_returnsNull() {
+  void decrypt_unparseablePacket_returnsNull() throws IOException {
     SnapTunnel session = newSession();
     session.ensureConnected();
 
@@ -124,7 +128,7 @@ class SnapTunnelWhiteboxTest {
   }
 
   @Test
-  void decrypt_receiverIndexMismatch_returnsNull() {
+  void decrypt_receiverIndexMismatch_returnsNull() throws IOException {
     SnapTunnel session = newSession();
     session.ensureConnected();
 
