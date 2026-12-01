@@ -249,7 +249,8 @@ TODO Snap
 - Flaky tests: mock path and bootstrap servers used fixed ports in the OS's ephemeral port range
   and could fail with `BindException` when an outgoing connection used the same port.
   [#327](https://github.com/scionproto-contrib/jpan/pull/327)
-
+- Flaky builds: cahce maven artifacts.
+  [#328](https://github.com/scionproto-contrib/jpan/pull/328)
 
 ## [0.8.2] - 2026-11-17
 
