@@ -243,6 +243,9 @@ TODO Snap
 - SNAP: close the tunnel if a re-handshake assigns a different address; send/receive then fail
   with `SnapTunnelClosedException`.
   [#325](https://github.com/scionproto-contrib/jpan/pull/325)
+- SNAP: renew the SNAP token (obtained with an API key) before it expires and re-register
+  the SNAP tunnel identity with the new token.
+  [#326](https://github.com/scionproto-contrib/jpan/pull/326)
 
 
 ## [0.8.2] - 2026-11-17

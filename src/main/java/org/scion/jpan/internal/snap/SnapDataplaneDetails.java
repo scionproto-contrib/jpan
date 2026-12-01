@@ -21,17 +21,17 @@ public class SnapDataplaneDetails {
   private final InetSocketAddress address;
   private final String snapTunControlAddress;
   private final byte[] snapStaticX25519;
-  private final String snapAuthToken;
+  private final SnapTokenSource snapTokenSource;
 
   SnapDataplaneDetails(
       InetSocketAddress address,
       String snapTunControlAddress,
       byte[] snapStaticX25519,
-      String token) {
+      SnapTokenSource tokenSource) {
     this.address = address;
     this.snapTunControlAddress = snapTunControlAddress;
     this.snapStaticX25519 = snapStaticX25519;
-    this.snapAuthToken = token;
+    this.snapTokenSource = tokenSource;
   }
 
   public InetSocketAddress getAddress() {
@@ -46,7 +46,7 @@ public class SnapDataplaneDetails {
     return snapStaticX25519;
   }
 
-  public String getSnapAuthToken() {
-    return snapAuthToken;
+  public SnapTokenSource getSnapTokenSource() {
+    return snapTokenSource;
   }
 }

@@ -17,6 +17,7 @@ package org.scion.jpan.internal.bootstrap;
 import java.net.InetSocketAddress;
 import java.util.*;
 import org.scion.jpan.Constants;
+import org.scion.jpan.internal.snap.SnapTokenSource;
 import org.scion.jpan.internal.util.IPHelper;
 
 /** Information about local AS. */
@@ -31,9 +32,12 @@ public class LocalAS {
   private final boolean isCoreAs;
   private final int localMtu;
   private final DispatcherPortRange portRange;
-  private final String snapAuthToken;
+  private final SnapTokenSource snapTokenSource;
   private final TrcStore trcStore;
 
+  /**
+   * @param snapTokenSource source of the SNAP auth token; {@code null} if there is none.
+   */
   protected LocalAS(
       List<Long> localIsdAs,
       boolean isCoreAs,
@@ -43,7 +47,7 @@ public class LocalAS {
       List<ServiceNode> discoveryServices,
       List<BorderRouter> borderRouters,
       List<SnapControlNode> snapControlNodes,
-      String snapAuthToken,
+      SnapTokenSource snapTokenSource,
       TrcStore trcStore) {
     this.localIsdAs = Collections.unmodifiableList(localIsdAs);
     this.isCoreAs = isCoreAs;
@@ -54,7 +58,8 @@ public class LocalAS {
     this.borderRouters = borderRouters;
     this.snapControlNodes = snapControlNodes;
     this.interfaceIDs = initInterfaceIDs(borderRouters);
-    this.snapAuthToken = snapAuthToken;
+    this.snapTokenSource =
+        snapTokenSource != null ? snapTokenSource : SnapTokenSource.ofStatic(null);
     this.trcStore = trcStore;
   }
 
@@ -123,8 +128,8 @@ public class LocalAS {
     return portRange;
   }
 
-  public String getSnapAuthToken() {
-    return snapAuthToken;
+  public SnapTokenSource getSnapTokenSource() {
+    return snapTokenSource;
   }
 
   @Override

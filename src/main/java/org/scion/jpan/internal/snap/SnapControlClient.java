@@ -49,13 +49,13 @@ public class SnapControlClient {
 
   private final OkHttpClient httpClient;
   private final String baseUrl;
-  private final String authToken;
+  private final SnapTokenSource tokenSource;
 
   public static SnapControlClient create(LocalAS localAS) {
     String explicit = Config.getSnapControlPlaneAddress();
     if (explicit != null && !explicit.isEmpty()) {
       LOG.warn("Using explicitly defined control service: {}", explicit);
-      return new SnapControlClient(explicit, localAS.getSnapAuthToken());
+      return new SnapControlClient(explicit, localAS.getSnapTokenSource());
     }
 
     List<LocalAS.SnapControlNode> snapControlNodes = localAS.getSnapControlNodes();
@@ -64,14 +64,23 @@ public class SnapControlClient {
     }
     // TODO Choosing only may be alright if the server mixes them up.
     String address = snapControlNodes.get(0).getAddress();
-    return new SnapControlClient(address, localAS.getSnapAuthToken());
+    return new SnapControlClient(address, localAS.getSnapTokenSource());
   }
 
   public SnapControlClient(String endpoint, String authToken) {
+    this(endpoint, SnapTokenSource.ofStatic(authToken));
+  }
+
+  public static SnapControlClient create(String endpoint, SnapTokenSource tokenSource) {
+    return new SnapControlClient(endpoint, tokenSource);
+  }
+
+  // Private to avoid ambiguity with the String constructor when called with 'null'.
+  private SnapControlClient(String endpoint, SnapTokenSource tokenSource) {
     // If the snap address ia a hostname (not just a bare IP:port), we attempt
     // to check the hostname against a server certificate.
     // If that fails we issue a warning but still allow the connection.
-    this.authToken = authToken;
+    this.tokenSource = tokenSource != null ? tokenSource : SnapTokenSource.ofStatic(null);
     this.httpClient =
         new OkHttpClient.Builder().hostnameVerifier(SnapControlClient::verifyHostname).build();
     this.baseUrl = normalizeBaseUrl(endpoint);
@@ -111,7 +120,7 @@ public class SnapControlClient {
         throw new IOException("server static x25519 key must be 32 bytes");
       }
       return new SnapDataplaneDetails(
-          (InetSocketAddress) dpAddress, snapTunControl, serverStaticX25519, authToken);
+          (InetSocketAddress) dpAddress, snapTunControl, serverStaticX25519, tokenSource);
     } catch (IOException e) {
       LOG.error("SNAP GetSnapDataPlaneAddress failed: {}", e.getMessage());
       if (failOnError) {
@@ -171,6 +180,7 @@ public class SnapControlClient {
   }
 
   private Request.Builder withAuth(Request.Builder builder) {
+    String authToken = tokenSource.getToken();
     if (authToken != null && !authToken.isEmpty()) {
       builder.addHeader("Authorization", "Bearer " + authToken);
     }
@@ -199,6 +209,10 @@ public class SnapControlClient {
       normalized = normalized.substring(0, normalized.length() - 1);
     }
     return normalized;
+  }
+
+  public SnapTokenSource getTokenSource() {
+    return tokenSource;
   }
 
   public String getUrl() {

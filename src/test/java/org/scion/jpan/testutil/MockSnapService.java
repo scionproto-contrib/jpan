@@ -26,6 +26,8 @@ import java.nio.channels.ClosedChannelException;
 import java.nio.channels.DatagramChannel;
 import java.security.SecureRandom;
 import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.bouncycastle.crypto.InvalidCipherTextException;
 import org.bouncycastle.crypto.digests.Blake2sDigest;
@@ -187,6 +189,9 @@ public class MockSnapService implements AutoCloseable {
   // WireGuard keepalives (data packets with empty plaintext) received from the client. Like a real
   // SNAP data plane, the mock consumes these instead of relaying them.
   private final AtomicInteger keepaliveCount = new AtomicInteger();
+  private final List<String> registerIdentityTokens = new CopyOnWriteArrayList<>();
+  private final List<String> controlRequestTokens = new CopyOnWriteArrayList<>();
+  private volatile boolean rejectExpiredJwt;
 
   // Off by default: when set, the dataplane behaves as if under load and answers every handshake
   // init without a valid mac2 with a cookie reply (like ana-gotatun's RateLimiter).
@@ -270,6 +275,24 @@ public class MockSnapService implements AutoCloseable {
   /** Number of cookie replies sent by this mock. */
   public int getCookieReplyCount() {
     return cookieReplyCount.get();
+  }
+
+  /**
+   * Makes the control API reject (401) requests whose bearer token is a JWT (as issued by {@link
+   * MockSnapApiTokenService#startWithJwt}) that has expired.
+   */
+  public void rejectExpiredJwt() {
+    this.rejectExpiredJwt = true;
+  }
+
+  /** Bearer tokens (without "Bearer ") of all accepted control requests, in order. */
+  public List<String> getControlRequestTokens() {
+    return controlRequestTokens;
+  }
+
+  /** Bearer tokens (without "Bearer ") of all accepted RegisterSnapTunIdentity calls, in order. */
+  public List<String> getRegisterIdentityTokens() {
+    return registerIdentityTokens;
   }
 
   /** Number of times a client has called {@code RegisterSnapTunIdentity} on this mock. */
@@ -718,6 +741,13 @@ public class MockSnapService implements AutoCloseable {
               Response.Status.UNAUTHORIZED, MIME_PLAINTEXT, "Unauthorized");
         }
       }
+      String auth = session.getAuthorization();
+      String token = auth != null && auth.startsWith("Bearer ") ? auth.substring(7) : null;
+      if (rejectExpiredJwt && MockSnapApiTokenService.isExpiredJwt(token)) {
+        return newFixedLengthResponse(
+            Response.Status.UNAUTHORIZED, MIME_PLAINTEXT, "Token expired");
+      }
+      controlRequestTokens.add(String.valueOf(token));
       if (session.getMethod() != RequestMethod.POST) {
         return newFixedLengthResponse(Response.Status.BAD_REQUEST, MIME_PLAINTEXT, "POST expected");
       }
@@ -726,6 +756,7 @@ public class MockSnapService implements AutoCloseable {
         return handleGetDataPlaneAddress(session);
       }
       if (uri.endsWith("/RegisterSnapTunIdentity")) {
+        registerIdentityTokens.add(String.valueOf(token));
         return handleRegisterIdentity(session);
       }
       return newFixedLengthResponse(
