@@ -371,6 +371,9 @@ public class ScionService {
     if (pathService != null) {
       pathService.close();
     }
+    if (snapDataplaneDetails != null) {
+      snapDataplaneDetails.close();
+    }
     if (localAS != null) {
       // Stops the renewal of a token obtained with an API key.
       localAS.getSnapTokenSource().close();

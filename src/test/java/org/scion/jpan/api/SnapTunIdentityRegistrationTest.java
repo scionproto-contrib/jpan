@@ -87,6 +87,30 @@ class SnapTunIdentityRegistrationTest {
   }
 
   @Test
+  void twoChannels_shareTunIdentity_registeredOnce() throws Exception {
+    // Like the Rust client, all SNAP tunnels of a service share one identity.
+    try (MockNetwork2 nw = MockNetwork2.startSnap(MockNetwork2.Topology.TINY4B, "ASff00_0_112");
+        MockEchoServer mirror = MockEchoServer.start()) {
+      MockSnapService snap = nw.getSnapService();
+      snap.relayTo(mirror.getAddress());
+      snap.enableSnapTunControlAddress();
+
+      ScionService service = Scion.defaultService();
+      Path path = service.getPaths(DST_IA, DST_ADDRESS).get(0);
+      for (int i = 0; i < 2; i++) {
+        try (ScionDatagramChannel channel =
+            ScionDatagramChannel.newBuilder().service(service).open()) {
+          byte[] sent = {(byte) i};
+          channel.send(ByteBuffer.wrap(sent), path);
+          assertArrayEquals(sent, TestUtil.receiveWithRetry(channel));
+        }
+      }
+      assertEquals(2, snap.getHandshakeCount());
+      assertEquals(1, snap.getRegisterIdentityCallCount());
+    }
+  }
+
+  @Test
   void tokenRenewal_reRegistersTunIdentityWithNewToken() throws Exception {
     try (MockNetwork2 nw = MockNetwork2.startSnap(MockNetwork2.Topology.TINY4B, "ASff00_0_112");
         MockSnapApiTokenService aaService = MockSnapApiTokenService.startWithJwt(3);

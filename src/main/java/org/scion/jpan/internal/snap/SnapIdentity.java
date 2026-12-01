@@ -24,8 +24,9 @@ import org.slf4j.LoggerFactory;
 
 /**
  * The client's static identity: a key pair that is generated once and reused across re-handshakes
- * and re-registrations (like the Rust client), and the PSK share that the SNAP control plane
- * returns when the public key is registered.
+ * and re-registrations, and the PSK share that the SNAP control plane returns when the public key
+ * is registered. Like the Rust client's {@code SnapTunEndpoint}, all tunnels to a SNAP data plane
+ * share one identity (see {@link SnapDataplaneDetails}), so it is registered only once.
  *
  * <p>Without a control client, nothing is registered and the PSK is all zeros.
  */
@@ -55,6 +56,11 @@ final class SnapIdentity {
   /**
    * @param controlClient the client for registering the identity; {@code null} if there is none.
    */
+  SnapIdentity(SnapControlClient controlClient) {
+    this(controlClient, REGISTRATION_MIN_DELAY_MILLIS);
+  }
+
+  /** For testing: with a shorter registration backoff. */
   SnapIdentity(SnapControlClient controlClient, long registrationMinDelayMillis) {
     this.controlClient = controlClient;
     this.registrationMinDelayMillis = registrationMinDelayMillis;
@@ -76,7 +82,7 @@ final class SnapIdentity {
 
   /**
    * Registers the identity if it is not registered yet. Like the Rust client, every failure is
-   * retried with exponential backoff.
+   * retried with exponential backoff. Concurrent callers (other tunnels) wait until it is done.
    *
    * @param cancel ends the backoff between attempts as soon as it is counted down
    * @return the current PSK share, or {@code null} if {@code cancel} was counted down first.

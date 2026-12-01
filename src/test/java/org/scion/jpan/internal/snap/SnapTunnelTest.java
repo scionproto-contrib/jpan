@@ -72,11 +72,13 @@ class SnapTunnelTest {
 
   /** A tunnel with short retry timings, so that retry tests run fast. */
   private SnapTunnel.Builder fastTunnel() {
-    return tunnel()
-        .rekeyTimeout(50)
-        .rekeyAttemptTime(300)
-        .rehandshakeBudget(60_000)
-        .registrationMinDelay(10);
+    return tunnel().rekeyTimeout(50).rekeyAttemptTime(300).rehandshakeBudget(60_000);
+  }
+
+  /** An identity that registers with the mock, with a short registration backoff. */
+  private SnapIdentity registeringIdentity(long registrationMinDelayMillis) {
+    SnapControlClient client = new SnapControlClient(mockSnapService.getControlUrl(), null);
+    return new SnapIdentity(client, registrationMinDelayMillis);
   }
 
   /** Makes the next ensureConnected() re-handshake by advancing the clock to the session expiry. */
@@ -727,10 +729,7 @@ class SnapTunnelTest {
   @Test
   void ensureConnected_identityRegistrationFails_isRetried() throws IOException {
     mockSnapService.failIdentityRegistrations(2);
-    SnapTunnel session =
-        fastTunnel()
-            .controlClient(new SnapControlClient(mockSnapService.getControlUrl(), null))
-            .build();
+    SnapTunnel session = fastTunnel().identity(registeringIdentity(10)).build();
 
     session.ensureConnected();
 
@@ -739,13 +738,32 @@ class SnapTunnelTest {
   }
 
   @Test
+  void ensureConnected_sharedIdentity_isRegisteredOnlyOnce() throws IOException {
+    // Like the Rust client, all tunnels of a service share one identity and one registration.
+    SnapIdentity identity = registeringIdentity(10);
+    SnapTunnel first = tunnel().identity(identity).build();
+    SnapTunnel second = tunnel().identity(identity).build();
+    try {
+      first.ensureConnected();
+      second.ensureConnected();
+
+      assertEquals(1, mockSnapService.getRegisterIdentityCallCount());
+      assertEquals(2, mockSnapService.getHandshakeCount());
+
+      // Closing one tunnel does not affect the identity of the other one.
+      first.close();
+      assertEquals(1, second.sendPacket(new byte[] {1}));
+    } finally {
+      first.close();
+      second.close();
+      identity.close();
+    }
+  }
+
+  @Test
   void ensureConnected_closeDuringRegistrationBackoff_endsBackoffImmediately() throws Exception {
     mockSnapService.failIdentityRegistrations(Integer.MAX_VALUE);
-    SnapTunnel session =
-        tunnel()
-            .controlClient(new SnapControlClient(mockSnapService.getControlUrl(), null))
-            .registrationMinDelay(60_000)
-            .build();
+    SnapTunnel session = tunnel().identity(registeringIdentity(60_000)).build();
 
     ExecutorService pool = Executors.newSingleThreadExecutor();
     try {
@@ -771,10 +789,7 @@ class SnapTunnelTest {
   @Test
   void ensureConnected_identityRegistrationFailsTooOften_throwsCheckedException() {
     mockSnapService.failIdentityRegistrations(Integer.MAX_VALUE);
-    SnapTunnel session =
-        fastTunnel()
-            .controlClient(new SnapControlClient(mockSnapService.getControlUrl(), null))
-            .build();
+    SnapTunnel session = fastTunnel().identity(registeringIdentity(10)).build();
 
     SnapHandshakeException ex =
         assertThrows(SnapHandshakeException.class, () -> session.sendPacket(new byte[] {1}));

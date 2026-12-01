@@ -16,12 +16,15 @@ package org.scion.jpan.internal.snap;
 
 import java.net.InetSocketAddress;
 
-/** SNAP data plane information returned by the SNAP control API. */
+/**
+ * SNAP data plane information returned by the SNAP control API, and the client identity that all
+ * tunnels to this data plane share. {@link #close()} it when it is no longer used.
+ */
 public class SnapDataplaneDetails {
   private final InetSocketAddress address;
   private final String snapTunControlAddress;
   private final byte[] snapStaticX25519;
-  private final SnapTokenSource snapTokenSource;
+  private final SnapIdentity identity;
 
   SnapDataplaneDetails(
       InetSocketAddress address,
@@ -31,7 +34,13 @@ public class SnapDataplaneDetails {
     this.address = address;
     this.snapTunControlAddress = snapTunControlAddress;
     this.snapStaticX25519 = snapStaticX25519;
-    this.snapTokenSource = tokenSource;
+    // The identity is registered with the snap-tun control plane, if the data plane advertises
+    // one; otherwise it is not registered at all.
+    SnapControlClient tunControlClient =
+        snapTunControlAddress == null || snapTunControlAddress.isEmpty()
+            ? null
+            : new SnapControlClient(snapTunControlAddress, tokenSource);
+    this.identity = new SnapIdentity(tunControlClient);
   }
 
   public InetSocketAddress getAddress() {
@@ -46,7 +55,12 @@ public class SnapDataplaneDetails {
     return snapStaticX25519;
   }
 
-  public SnapTokenSource getSnapTokenSource() {
-    return snapTokenSource;
+  SnapIdentity getIdentity() {
+    return identity;
+  }
+
+  /** Stops re-registering the identity after token renewals. */
+  public void close() {
+    identity.close();
   }
 }
