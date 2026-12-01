@@ -16,6 +16,13 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 1
+      # Like setup-java's "cache: 'maven'" in the other jobs, but without installing a JDK.
+      - name: Cache Maven repository
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
+          restore-keys: ${{ runner.os }}-maven-
       - name: Check Format
         run: |
           mvn --batch-mode -Pverify-format clean compile
@@ -33,6 +40,7 @@ jobs:
         with:
           java-version: 21
           distribution: 'temurin'
+          cache: 'maven'
 #      - name: Install dependencies
 #        run: mvn install -DskipTests=true -Dmaven.javadoc.skip=true -B -V
       - name: Run tests and collect coverage
@@ -57,6 +65,7 @@ jobs:
         with:
           java-version: ${{ matrix.java }}
           distribution: 'temurin'
+          cache: 'maven'
       - name: Build with Maven
         timeout-minutes: ${{ fromJSON(env.time) }}
         run: mvn --batch-mode --update-snapshots install
@@ -71,6 +80,7 @@ jobs:
         with:
           java-version: 8
           distribution: 'temurin'
+          cache: 'maven'
       - name: Build with Maven
         timeout-minutes: ${{ fromJSON(env.time_windows) }}
         run: mvn --batch-mode --update-snapshots install
@@ -85,6 +95,7 @@ jobs:
         with:
           java-version: 17
           distribution: 'temurin'
+          cache: 'maven'
       - name: Enable 127.0.0.x addresses
         run: |
           chmod +x ./config/enable-macos-loopback.sh
