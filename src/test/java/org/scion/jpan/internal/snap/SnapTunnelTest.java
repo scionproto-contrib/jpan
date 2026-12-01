@@ -31,6 +31,10 @@ import java.net.StandardProtocolFamily;
 import java.nio.ByteBuffer;
 import java.nio.channels.ClosedChannelException;
 import java.nio.channels.DatagramChannel;
+import java.util.HashSet;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -317,6 +321,46 @@ class SnapTunnelTest {
       InetSocketAddress from = future.get(5, TimeUnit.SECONDS);
       assertNotNull(from);
     } finally {
+      pool.shutdownNow();
+    }
+  }
+
+  @Test
+  void receivePacket_concurrentReceivers_eachPacketDeliveredOnce() throws Exception {
+    // Concurrent receivers share the tunnel's receive buffer; no packet may be lost, corrupted or
+    // delivered twice.
+    SnapTunnel session = newSession();
+    session.configureBlocking(true);
+    session.ensureConnected();
+    int packets = 200;
+    int threads = 4;
+    ConcurrentLinkedQueue<Integer> received = new ConcurrentLinkedQueue<>();
+    CountDownLatch done = new CountDownLatch(packets);
+    Callable<Void> receiver =
+        () -> {
+          ByteBuffer buffer = ByteBuffer.allocate(64);
+          while (true) {
+            buffer.clear();
+            session.receivePacket(buffer);
+            buffer.flip();
+            received.add(buffer.getInt());
+            done.countDown();
+          }
+        };
+    ExecutorService pool = Executors.newFixedThreadPool(threads);
+    try {
+      for (int i = 0; i < threads; i++) {
+        pool.submit(receiver);
+      }
+      for (int i = 0; i < packets; i++) {
+        byte[] payload = ByteBuffer.allocate(4).putInt(i).array();
+        mockSnapService.sendToClient(mockSnapService.encryptForClient(payload));
+      }
+      assertTrue(done.await(5, TimeUnit.SECONDS), "received only " + received.size());
+      assertEquals(packets, received.size());
+      assertEquals(packets, new HashSet<>(received).size());
+    } finally {
+      session.close(); // ends the receivers
       pool.shutdownNow();
     }
   }

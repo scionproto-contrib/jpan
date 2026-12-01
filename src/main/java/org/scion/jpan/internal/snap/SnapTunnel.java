@@ -144,6 +144,12 @@ final class SnapTunnel {
   private WireGuardPacket.CookieReply handshakeCookieReply;
   private final ArrayDeque<byte[]> receivedQueue = new ArrayDeque<>();
 
+  // Reused for reading datagrams from the underlay, instead of allocating 64 KB per packet. The
+  // handshake waiter's buffer is only used under the instance lock. The receive buffer is shared by
+  // concurrent receivePacket() calls, which lock it only for the (non-blocking) read itself.
+  private final ByteBuffer handshakeBuffer = ByteBuffer.allocate(MAX_DATAGRAM_SIZE);
+  private final ByteBuffer receiveBuffer = ByteBuffer.allocate(MAX_DATAGRAM_SIZE);
+
   // Last cookie received in a cookie reply, used to compute mac2 of handshake inits while the
   // data plane is under load, see validCookie(). Only accessed under the instance lock.
   private byte[] cookie;
@@ -527,7 +533,6 @@ final class SnapTunnel {
    */
   private WireGuardPacket.HandshakeResponse awaitHandshakeResponse(
       NoiseHandshake.Initiation init, long deadlineNanos) throws IOException {
-    ByteBuffer recv = ByteBuffer.allocate(MAX_DATAGRAM_SIZE);
     boolean resentWithCookie = false;
     while (true) {
       WireGuardPacket.CookieReply cookieReply;
@@ -555,7 +560,7 @@ final class SnapTunnel {
         }
         continue;
       }
-      byte[] wg = readFromDataPlane(recv);
+      byte[] wg = readFromDataPlane(handshakeBuffer);
       if (wg != null) {
         byte[] scion = processIncoming(wg);
         if (scion != null) {
@@ -838,12 +843,14 @@ final class SnapTunnel {
   }
 
   private InetSocketAddress receiveConnected(ByteBuffer buffer) throws IOException {
-    ByteBuffer underlayBuf = ByteBuffer.allocate(MAX_DATAGRAM_SIZE);
     while (true) {
       // Packets that a concurrent handshake read from the underlay come first.
       byte[] scion = pollReceived();
       if (scion == null) {
-        byte[] wg = readFromDataPlane(underlayBuf);
+        byte[] wg;
+        synchronized (receiveBuffer) {
+          wg = readFromDataPlane(receiveBuffer);
+        }
         if (wg == null) {
           if (!blocking) {
             return null;
