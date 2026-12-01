@@ -61,28 +61,26 @@ class SnapTunnelTest {
 
   /** No HTTP control client needed for the handshake unless a test says otherwise. */
   private SnapTunnel newSession() {
-    return newSession(null);
+    return tunnel().build();
   }
 
-  private SnapTunnel newSession(DatagramChannel channel) {
-    return new SnapTunnel(
-        channel, mockSnapService.getDataplaneAddress(), mockSnapService.getStaticPublicKey(), null);
+  private SnapTunnel.Builder tunnel() {
+    return SnapTunnel.builder(
+        mockSnapService.getDataplaneAddress(), mockSnapService.getStaticPublicKey());
   }
 
-  /** A session with short retry timings, so that retry tests run fast. */
-  private SnapTunnel newFastSession(SnapControlClient controlClient) {
-    SnapTunnel session =
-        new SnapTunnel(
-            null,
-            mockSnapService.getDataplaneAddress(),
-            mockSnapService.getStaticPublicKey(),
-            controlClient);
-    session.rekeyTimeoutMillis = 50;
-    session.rekeyAttemptTimeMillis = 300;
-    session.rehandshakeBudgetMillis = 60_000;
-    session.registrationMinDelayMillis = 10;
-    session.registrationMaxDelayMillis = 50;
-    return session;
+  /** A tunnel with short retry timings, so that retry tests run fast. */
+  private SnapTunnel.Builder fastTunnel() {
+    return tunnel()
+        .rekeyTimeout(50)
+        .rekeyAttemptTime(300)
+        .rehandshakeBudget(60_000)
+        .registrationMinDelay(10);
+  }
+
+  /** Makes the next ensureConnected() re-handshake by advancing the clock to the session expiry. */
+  private static void expireSession(AtomicLong now) {
+    now.addAndGet(SnapTunnel.REKEY_AFTER_NANOS);
   }
 
   @Test
@@ -244,7 +242,7 @@ class SnapTunnelTest {
     } catch (IOException e) {
       throw new IllegalStateException(e);
     }
-    SnapTunnel session = newSession(ipv6Channel);
+    SnapTunnel session = tunnel().underlay(ipv6Channel).build();
 
     long startNanos = System.nanoTime();
     SnapHandshakeException ex =
@@ -346,8 +344,7 @@ class SnapTunnelTest {
   void keepalive_sentWhenIdle() throws IOException {
     // A receive-only client behind NAT must keep the NAT mapping alive by sending keepalives,
     // like the Rust client's PERSISTENT_KEEPALIVE_SECONDS.
-    SnapTunnel session = newSession();
-    session.setKeepaliveInterval(50);
+    SnapTunnel session = tunnel().keepaliveInterval(50).build();
     try {
       session.ensureConnected();
       waitForKeepalives(2, 2000);
@@ -359,8 +356,7 @@ class SnapTunnelTest {
 
   @Test
   void keepalive_notSentWhileTrafficFlows() throws IOException {
-    SnapTunnel session = newSession();
-    session.setKeepaliveInterval(300);
+    SnapTunnel session = tunnel().keepaliveInterval(300).build();
     try {
       session.ensureConnected();
       // Sending more often than the keepalive interval resets the idle timer every time.
@@ -378,8 +374,7 @@ class SnapTunnelTest {
 
   @Test
   void keepalive_stopsAfterClose() throws IOException {
-    SnapTunnel session = newSession();
-    session.setKeepaliveInterval(50);
+    SnapTunnel session = tunnel().keepaliveInterval(50).build();
     session.ensureConnected();
     waitForKeepalives(1, 2000);
     session.close();
@@ -416,10 +411,8 @@ class SnapTunnelTest {
   void keepalive_renewsExpiredSession_withoutApplicationTraffic() throws IOException {
     // A receive-only application never calls sendPacket(), so the keepalive timer must renew the
     // session. Otherwise it keeps sending keepalives with keys the data plane rejects after 180 s.
-    SnapTunnel session = newSession();
     AtomicLong now = new AtomicLong(1_000_000_000L);
-    session.setNanoClock(now::get);
-    session.setKeepaliveInterval(50);
+    SnapTunnel session = tunnel().nanoClock(now::get).keepaliveInterval(50).build();
     try {
       session.ensureConnected();
       assertEquals(1, mockSnapService.getHandshakeInitCount());
@@ -440,10 +433,8 @@ class SnapTunnelTest {
   void keepalive_renewsExpiredSession_whileReceivePacketBlocks() throws Exception {
     // receivePacket() calls ensureConnected() only once, before it blocks. The session must still
     // be renewed, and the blocked receive must get data of the new session.
-    SnapTunnel session = newSession();
     AtomicLong now = new AtomicLong(1_000_000_000L);
-    session.setNanoClock(now::get);
-    session.setKeepaliveInterval(50);
+    SnapTunnel session = tunnel().nanoClock(now::get).keepaliveInterval(50).build();
     session.configureBlocking(true);
     session.ensureConnected();
 
@@ -510,7 +501,8 @@ class SnapTunnelTest {
     // A receivePacket() blocked in another thread must not swallow the handshake response (or
     // block the handshake from waiting for it): the re-handshake must succeed quickly and the
     // blocked receive must then deliver data of the new session.
-    SnapTunnel session = newSession();
+    AtomicLong now = new AtomicLong(1_000_000_000L);
+    SnapTunnel session = tunnel().nanoClock(now::get).build();
     session.configureBlocking(true);
     session.ensureConnected();
 
@@ -520,7 +512,7 @@ class SnapTunnelTest {
       Future<InetSocketAddress> future = pool.submit(() -> session.receivePacket(buffer));
       Thread.sleep(100); // let it actually enter the blocking wait
 
-      session.requestRehandshake();
+      expireSession(now);
       long startNanos = System.nanoTime();
       session.ensureConnected();
       long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000;
@@ -541,7 +533,8 @@ class SnapTunnelTest {
 
   @Test
   void rehandshake_doesNotDropDataQueuedBeforeHandshake() throws Exception {
-    SnapTunnel session = newSession();
+    AtomicLong now = new AtomicLong(1_000_000_000L);
+    SnapTunnel session = tunnel().nanoClock(now::get).build();
     session.ensureConnected();
 
     // A data packet of the current session is waiting on the socket when the re-handshake starts.
@@ -549,7 +542,7 @@ class SnapTunnelTest {
     mockSnapService.sendToClient(mockSnapService.encryptForClient(payload));
     session.awaitReadable(2000);
 
-    session.requestRehandshake();
+    expireSession(now);
     session.ensureConnected();
     assertEquals(2, mockSnapService.getHandshakeCount());
 
@@ -563,13 +556,14 @@ class SnapTunnelTest {
 
   @Test
   void rehandshake_packetOfPreviousSessionIsStillDecrypted() throws Exception {
-    SnapTunnel session = newSession();
+    AtomicLong now = new AtomicLong(1_000_000_000L);
+    SnapTunnel session = tunnel().nanoClock(now::get).build();
     session.ensureConnected();
     // Encrypted with the first session, but only arrives after the re-handshake (in flight).
     byte[] payload = {8, 9};
     byte[] oldPacket = mockSnapService.encryptForClient(payload);
 
-    session.requestRehandshake();
+    expireSession(now);
     session.ensureConnected();
     assertEquals(2, mockSnapService.getHandshakeCount());
 
@@ -585,14 +579,15 @@ class SnapTunnelTest {
 
   @Test
   void rehandshake_previousSessionStillRejectsReplays() throws Exception {
-    SnapTunnel session = newSession();
+    AtomicLong now = new AtomicLong(1_000_000_000L);
+    SnapTunnel session = tunnel().nanoClock(now::get).build();
     session.ensureConnected();
     // Two packets of the first session (counters 0 and 1).
     byte[] oldPacket0 = mockSnapService.encryptForClient(new byte[] {1});
     byte[] oldPacket1 = mockSnapService.encryptForClient(new byte[] {2});
     assertNotNull(session.decrypt(oldPacket0));
 
-    session.requestRehandshake();
+    expireSession(now);
     session.ensureConnected();
     assertEquals(2, mockSnapService.getHandshakeCount());
 
@@ -610,8 +605,7 @@ class SnapTunnelTest {
   @Test
   void ensureConnected_droppedHandshakeInits_retransmitsFreshInit() throws IOException {
     mockSnapService.dropHandshakeInits(2);
-    SnapTunnel session = newFastSession(null);
-    session.rekeyAttemptTimeMillis = 5_000;
+    SnapTunnel session = fastTunnel().rekeyAttemptTime(5_000).build();
 
     session.ensureConnected();
 
@@ -623,7 +617,7 @@ class SnapTunnelTest {
   @Test
   void ensureConnected_noResponse_throwsCheckedExceptionAndRetriesOnNextCall() throws IOException {
     mockSnapService.dropHandshakeInits(Integer.MAX_VALUE);
-    SnapTunnel session = newFastSession(null);
+    SnapTunnel session = fastTunnel().build();
 
     SnapHandshakeException ex =
         assertThrows(SnapHandshakeException.class, () -> session.sendPacket(new byte[] {1}));
@@ -640,10 +634,11 @@ class SnapTunnelTest {
 
   @Test
   void ensureConnected_rehandshakeFailsWithinBudget_retriesOnNextCall() throws IOException {
-    SnapTunnel session = newFastSession(null);
+    AtomicLong now = new AtomicLong(1_000_000_000L);
+    SnapTunnel session = fastTunnel().nanoClock(now::get).build();
     session.ensureConnected();
 
-    session.requestRehandshake();
+    expireSession(now);
     mockSnapService.dropHandshakeInits(Integer.MAX_VALUE);
     assertThrows(SnapHandshakeException.class, () -> session.sendPacket(new byte[] {1}));
 
@@ -656,9 +651,8 @@ class SnapTunnelTest {
   void ensureConnected_frozenNanoClock_stillRetransmits() throws IOException {
     // Retransmission timing uses real time, not the (session lifetime) nanoClock that tests freeze.
     mockSnapService.dropHandshakeInits(2);
-    SnapTunnel session = newFastSession(null);
-    session.rekeyAttemptTimeMillis = 5_000;
-    session.setNanoClock(() -> 1_000_000_000L);
+    SnapTunnel session =
+        fastTunnel().rekeyAttemptTime(5_000).nanoClock(() -> 1_000_000_000L).build();
     try {
       session.ensureConnected();
       assertEquals(3, mockSnapService.getHandshakeInitCount());
@@ -672,11 +666,9 @@ class SnapTunnelTest {
   void keepalive_rehandshakeFailsForGood_closesTunnelAndStopsTimer() throws IOException {
     // The keepalive timer renews the expired session. If that fails for good, the tunnel is closed
     // and the timer stops (no more handshake inits or keepalives).
-    SnapTunnel session = newFastSession(null);
-    session.rehandshakeBudgetMillis = 0;
     AtomicLong now = new AtomicLong(1_000_000_000L);
-    session.setNanoClock(now::get);
-    session.setKeepaliveInterval(50);
+    SnapTunnel session =
+        fastTunnel().rehandshakeBudget(0).nanoClock(now::get).keepaliveInterval(50).build();
     try {
       session.ensureConnected();
       mockSnapService.dropHandshakeInits(Integer.MAX_VALUE);
@@ -711,11 +703,11 @@ class SnapTunnelTest {
 
   @Test
   void ensureConnected_rehandshakeBudgetExhausted_closesTunnelForGood() throws IOException {
-    SnapTunnel session = newFastSession(null);
-    session.rehandshakeBudgetMillis = 0;
+    AtomicLong now = new AtomicLong(1_000_000_000L);
+    SnapTunnel session = fastTunnel().rehandshakeBudget(0).nanoClock(now::get).build();
     session.ensureConnected();
 
-    session.requestRehandshake();
+    expireSession(now);
     mockSnapService.dropHandshakeInits(Integer.MAX_VALUE);
     SnapHandshakeException cause =
         assertThrows(SnapHandshakeException.class, () -> session.sendPacket(new byte[] {1}));
@@ -735,7 +727,9 @@ class SnapTunnelTest {
   void ensureConnected_identityRegistrationFails_isRetried() throws IOException {
     mockSnapService.failIdentityRegistrations(2);
     SnapTunnel session =
-        newFastSession(new SnapControlClient(mockSnapService.getControlUrl(), null));
+        fastTunnel()
+            .controlClient(new SnapControlClient(mockSnapService.getControlUrl(), null))
+            .build();
 
     session.ensureConnected();
 
@@ -747,13 +741,15 @@ class SnapTunnelTest {
   void ensureConnected_identityRegistrationFailsTooOften_throwsCheckedException() {
     mockSnapService.failIdentityRegistrations(Integer.MAX_VALUE);
     SnapTunnel session =
-        newFastSession(new SnapControlClient(mockSnapService.getControlUrl(), null));
-    session.registrationMaxAttempts = 3;
+        fastTunnel()
+            .controlClient(new SnapControlClient(mockSnapService.getControlUrl(), null))
+            .build();
 
     SnapHandshakeException ex =
         assertThrows(SnapHandshakeException.class, () -> session.sendPacket(new byte[] {1}));
     assertInstanceOf(ScionRuntimeException.class, ex.getCause());
-    assertEquals(3, mockSnapService.getRegisterIdentityCallCount());
+    assertEquals(
+        SnapTunnel.REGISTRATION_MAX_ATTEMPTS, mockSnapService.getRegisterIdentityCallCount());
     assertEquals(0, mockSnapService.getHandshakeInitCount());
   }
 }

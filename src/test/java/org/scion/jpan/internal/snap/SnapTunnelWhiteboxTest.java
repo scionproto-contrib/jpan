@@ -68,9 +68,12 @@ class SnapTunnelWhiteboxTest {
 
   @Test
   void ensureConnected_renewsSessionAfterRekeyTime() throws Exception {
-    SnapTunnel session = newSession();
     AtomicLong now = new AtomicLong(1_000_000_000L);
-    session.setNanoClock(now::get);
+    SnapTunnel session =
+        SnapTunnel.builder(
+                mockSnapService.getDataplaneAddress(), mockSnapService.getStaticPublicKey())
+            .nanoClock(now::get)
+            .build();
     try {
       session.ensureConnected();
       assertEquals(1, mockSnapService.getHandshakeInitCount());

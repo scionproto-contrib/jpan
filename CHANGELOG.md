@@ -235,8 +235,8 @@ TODO Snap
 - SNAP: reject replayed data packets (sliding replay window).
   [#322](https://github.com/scionproto-contrib/jpan/pull/322)
 - SNAP: retransmit the handshake initiation and retry identity registration; handshake failures
-  now throw a checked `IOException`.
-  [#TBD](https://github.com/scionproto-contrib/jpan/pull/TBD)
+  now throw `IOException`.
+  [#323](https://github.com/scionproto-contrib/jpan/pull/323)
 
 
 ## [0.8.2] - 2026-11-17
