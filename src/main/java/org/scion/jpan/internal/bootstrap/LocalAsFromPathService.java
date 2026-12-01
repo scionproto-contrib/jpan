@@ -37,12 +37,15 @@ public class LocalAsFromPathService {
 
   private LocalAsFromPathService() {}
 
-  public static LocalAS create(String pathService, String authToken, TrcStore trcStore) {
-    return createWithTokenSource(pathService, SnapTokenSource.ofStatic(authToken), trcStore);
-  }
-
-  public static LocalAS createWithTokenSource(
-      String pathService, SnapTokenSource tokenSource, TrcStore trcStore) {
+  /**
+   * @param pathService one or more path service addresses, separated by ';'
+   * @param tokenSource source of the SNAP auth token; {@code null} if there is none.
+   * @param trcStore TRC store
+   */
+  public static LocalAS create(String pathService, SnapTokenSource tokenSource, TrcStore trcStore) {
+    if (tokenSource == null) {
+      tokenSource = SnapTokenSource.ofStatic(null);
+    }
     List<LocalAS.ServiceNode> snList = getServiceNodeList(pathService);
     Underlays.ListUnderlaysResponse u = query(snList, pathService, tokenSource.getToken());
     List<LocalAS.SnapControlNode> snapControlNodeList = getSnapControlNodes(u);

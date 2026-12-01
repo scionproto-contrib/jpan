@@ -25,6 +25,7 @@ import org.junit.jupiter.api.Test;
 import org.scion.jpan.*;
 import org.scion.jpan.internal.bootstrap.LocalAS;
 import org.scion.jpan.internal.bootstrap.TrcStore;
+import org.scion.jpan.internal.snap.SnapTokenSource;
 import org.scion.jpan.internal.util.IPHelper;
 import org.scion.jpan.testutil.ExamplePacket;
 
@@ -200,7 +201,7 @@ class PathTest {
         List<ServiceNode> discoveryServices,
         List<BorderRouter> borderRouters,
         List<SnapControlNode> snapControlNodes,
-        String snapAuthToken,
+        SnapTokenSource snapTokenSource,
         TrcStore trcStore) {
       super(
           localIsdAs,
@@ -211,7 +212,7 @@ class PathTest {
           discoveryServices,
           borderRouters,
           snapControlNodes,
-          snapAuthToken,
+          snapTokenSource,
           trcStore);
     }
   }

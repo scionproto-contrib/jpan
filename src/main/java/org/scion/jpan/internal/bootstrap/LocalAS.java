@@ -35,32 +35,10 @@ public class LocalAS {
   private final SnapTokenSource snapTokenSource;
   private final TrcStore trcStore;
 
+  /**
+   * @param snapTokenSource source of the SNAP auth token; {@code null} if there is none.
+   */
   protected LocalAS(
-      List<Long> localIsdAs,
-      boolean isCoreAs,
-      int localMtu,
-      DispatcherPortRange portRange,
-      List<ServiceNode> controlServices,
-      List<ServiceNode> discoveryServices,
-      List<BorderRouter> borderRouters,
-      List<SnapControlNode> snapControlNodes,
-      String snapAuthToken,
-      TrcStore trcStore) {
-    this(
-        localIsdAs,
-        isCoreAs,
-        localMtu,
-        portRange,
-        controlServices,
-        discoveryServices,
-        borderRouters,
-        snapControlNodes,
-        SnapTokenSource.ofStatic(snapAuthToken),
-        trcStore);
-  }
-
-  // Package-private: avoids ambiguity with the String constructor for subclasses passing 'null'.
-  LocalAS(
       List<Long> localIsdAs,
       boolean isCoreAs,
       int localMtu,
