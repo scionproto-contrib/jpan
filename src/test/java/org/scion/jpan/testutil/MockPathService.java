@@ -37,8 +37,6 @@ import org.slf4j.LoggerFactory;
 
 public class MockPathService {
 
-  public static final int DEFAULT_PORT_0 = 48080;
-  public static final int DEFAULT_PORT_1 = 58080;
   private static final String MIME = "application/proto";
   private static final Logger logger = LoggerFactory.getLogger(MockPathService.class.getName());
   private final AtomicInteger callCount = new AtomicInteger();
@@ -52,19 +50,24 @@ public class MockPathService {
     this.asInfos = asInfos;
   }
 
-  public static MockPathService start(int port, List<AsInfo> asInfos) {
-    return new MockPathService(asInfos).startInternal(port);
+  /**
+   * Starts a path service on a free port chosen by the OS, see {@link #getPort()}. A fixed port
+   * would make tests flaky: ports in the OS's ephemeral range may be in use by the local end of any
+   * outgoing TCP connection, e.g. an idle pooled HTTP connection of an earlier test.
+   */
+  public static MockPathService start(List<AsInfo> asInfos) {
+    return new MockPathService(asInfos).startInternal();
   }
 
   public int getAndResetCallCount() {
     return callCount.getAndSet(0);
   }
 
-  private MockPathService startInternal(int port) {
+  private MockPathService startInternal() {
     try {
-      pathService = new MockPathService.PathServiceImpl(port);
+      pathService = new MockPathService.PathServiceImpl();
     } catch (IOException e) {
-      throw new RuntimeException("port=" + port + ";api=" + Config.getNApiSegmentServiceName(), e);
+      throw new RuntimeException("api=" + Config.getNApiSegmentServiceName(), e);
     }
 
     // Wait for server to start
@@ -72,7 +75,7 @@ public class MockPathService {
       TestUtil.sleep(1);
     }
 
-    logger.info("Path service started, listening on port {}", port);
+    logger.info("Path service started, listening on port {}", getPort());
 
     Runtime.getRuntime().addShutdownHook(new Thread(() -> pathService.stop()));
     return this;
@@ -122,8 +125,8 @@ public class MockPathService {
     final Map<String, List<Seg.PathSegment>> responsesCORE = new ConcurrentHashMap<>();
     final Map<String, List<Seg.PathSegment>> responsesDOWN = new ConcurrentHashMap<>();
 
-    public PathServiceImpl(int port) throws IOException {
-      super(port);
+    public PathServiceImpl() throws IOException {
+      super(0); // free port chosen by the OS
       super.start();
     }
 

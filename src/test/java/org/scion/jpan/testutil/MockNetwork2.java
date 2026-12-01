@@ -85,43 +85,50 @@ public class MockNetwork2 implements AutoCloseable {
 
   private MockNetwork2(
       Topology topo, String[] toposOfLocalAS, boolean usePathService, boolean useSnap) {
-    if (usePathService) {
-      topoServer = null;
-      List<AsInfo> localAsInfos = new ArrayList<>();
-      for (String topoOfLocalAS : toposOfLocalAS) {
-        Path path = Paths.get(topo.configDir + topoOfLocalAS);
-        localAsInfos.add(JsonFileParser.parseTopology(path));
+    try {
+      if (usePathService) {
+        topoServer = null;
+        List<AsInfo> localAsInfos = new ArrayList<>();
+        for (String topoOfLocalAS : toposOfLocalAS) {
+          Path path = Paths.get(topo.configDir + topoOfLocalAS);
+          localAsInfos.add(JsonFileParser.parseTopology(path));
+        }
+        pathServices.add(MockPathService.start(localAsInfos));
+        pathServices.add(MockPathService.start(localAsInfos));
+        String ps0 = "[::1]:" + pathServices.get(0).getPort();
+        String ps1 = "127.0.0.1:" + pathServices.get(1).getPort();
+        System.setProperty(Constants.PROPERTY_BOOTSTRAP_PATH_SERVICE, ps0 + ";" + ps1);
+      } else {
+        topoServer = MockBootstrapServer.start(topo.configDir, toposOfLocalAS[0]);
+        InetSocketAddress topoAddr = topoServer.getAddress();
+        DNSUtil.bootstrapNAPTR(AS_HOST, topoAddr.getAddress().getAddress(), topoAddr.getPort());
+        for (InetSocketAddress csAddress : topoServer.getControlServerAddresses()) {
+          controlServices.add(MockControlServer.start(csAddress));
+        }
+        String topoFileOfLocalAS = topo.configDir + toposOfLocalAS[0] + "/topology.json";
+        System.setProperty(Constants.PROPERTY_BOOTSTRAP_TOPO_FILE, topoFileOfLocalAS);
       }
-      pathServices.add(MockPathService.start(MockPathService.DEFAULT_PORT_0, localAsInfos));
-      pathServices.add(MockPathService.start(MockPathService.DEFAULT_PORT_1, localAsInfos));
-      String ps0 = "[::1]:" + MockPathService.DEFAULT_PORT_0;
-      String ps1 = "127.0.0.1:" + MockPathService.DEFAULT_PORT_1;
-      System.setProperty(Constants.PROPERTY_BOOTSTRAP_PATH_SERVICE, ps0 + ";" + ps1);
-    } else {
-      topoServer = MockBootstrapServer.start(topo.configDir, toposOfLocalAS[0]);
-      InetSocketAddress topoAddr = topoServer.getAddress();
-      DNSUtil.bootstrapNAPTR(AS_HOST, topoAddr.getAddress().getAddress(), topoAddr.getPort());
-      for (InetSocketAddress csAddress : topoServer.getControlServerAddresses()) {
-        controlServices.add(MockControlServer.start(csAddress));
+
+      if (useSnap) {
+        System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "SNAP");
+        System.setProperty(Constants.PROPERTY_SNAP_AUTH_TOKEN, MockSnapService.SNAP_TOKEN);
+        snapService = MockSnapService.start(MockSnapService.ADDRESS);
+        // Must be the explicit http:// URL, not the bare host:port from getControlAddress():
+        // SnapControlClient defaults a bare address to https://, but MockSnapService's control
+        // server only speaks plain HTTP.
+        System.setProperty(Constants.PROPERTY_SNAP_CONTROL_PLANE, snapService.getControlUrl());
+      } else {
+        snapService = null;
       }
-      String topoFileOfLocalAS = topo.configDir + toposOfLocalAS[0] + "/topology.json";
-      System.setProperty(Constants.PROPERTY_BOOTSTRAP_TOPO_FILE, topoFileOfLocalAS);
-    }
 
-    if (useSnap) {
-      System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "SNAP");
-      System.setProperty(Constants.PROPERTY_SNAP_AUTH_TOKEN, MockSnapService.SNAP_TOKEN);
-      snapService = MockSnapService.start(MockSnapService.ADDRESS);
-      // Must be the explicit http:// URL, not the bare host:port from getControlAddress():
-      // SnapControlClient defaults a bare address to https://, but MockSnapService's control
-      // server only speaks plain HTTP.
-      System.setProperty(Constants.PROPERTY_SNAP_CONTROL_PLANE, snapService.getControlUrl());
-    } else {
-      snapService = null;
+      // Initialize segments
+      scenario = ScenarioInitializer.init(topo, this);
+    } catch (RuntimeException | Error e) {
+      // Without this, servers started before the failure would keep their ports and make every
+      // later test in this JVM fail, since close() is never called for a failed constructor.
+      close();
+      throw e;
     }
-
-    // Initialize segments
-    scenario = ScenarioInitializer.init(topo, this);
   }
 
   public void startBorderRouters() {

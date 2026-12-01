@@ -246,6 +246,9 @@ TODO Snap
 - SNAP: renew the SNAP token (obtained with an API key) before it expires and re-register
   the SNAP tunnel identity with the new token.
   [#326](https://github.com/scionproto-contrib/jpan/pull/326)
+- Flaky tests: mock path and bootstrap servers used fixed ports in the OS's ephemeral port range
+  and could fail with `BindException` when an outgoing connection used the same port.
+  [#327](https://github.com/scionproto-contrib/jpan/pull/327)
 
 
 ## [0.8.2] - 2026-11-17
