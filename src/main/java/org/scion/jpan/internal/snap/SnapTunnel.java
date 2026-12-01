@@ -23,12 +23,14 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.channels.ClosedByInterruptException;
 import java.nio.channels.ClosedChannelException;
+import java.nio.channels.ClosedSelectorException;
 import java.nio.channels.DatagramChannel;
 import java.nio.channels.SelectionKey;
 import java.nio.channels.Selector;
 import java.security.SecureRandom;
 import java.util.ArrayDeque;
 import java.util.Arrays;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -197,10 +199,9 @@ public class SnapTunnel {
   private boolean identityRegistered;
 
   private int nextIndex;
-  // Sessions are replaced atomically. `current` is used for sending and receiving, `previous` (the
-  // session before the last re-handshake) only for receiving packets that were in flight.
-  private volatile Session current;
-  private volatile Session previous;
+  // The current and the previous session, replaced together so that decrypt() never sees a
+  // mixture of an old and a new pair.
+  private volatile Sessions sessions = Sessions.NONE;
   // Time source for session expiry; replaceable in tests, see Builder.
   private final LongSupplier nanoClock;
 
@@ -210,11 +211,13 @@ public class SnapTunnel {
   private final long keepaliveIntervalNanos;
   private volatile long lastSendNanos;
   private volatile ScheduledExecutorService keepaliveTimer;
-  // Set by close(), which also happens when the tunnel is closed for good (see closedCause). Once
-  // set, the keepalive timer stops and ensureConnected() throws.
-  private volatile boolean closed;
+  // Counted down by close(), which also happens when the tunnel is closed for good (see
+  // closedCause). Afterwards, the keepalive timer stops and ensureConnected() throws. A
+  // registration
+  // backoff waits on it, so that close() ends the backoff at once.
+  private final CountDownLatch closedLatch = new CountDownLatch(1);
   // Non-null if the tunnel was closed for good because its session could not be re-established;
-  // always written before `closed`.
+  // always written before closedLatch is counted down.
   private volatile SnapHandshakeException closedCause;
   // Start (System.nanoTime()) of the current series of failed re-handshakes, or -1 if there is
   // none. Guarded by the instance lock.
@@ -300,15 +303,15 @@ public class SnapTunnel {
    * {@code receive()} returning {@code null} doesn't mean no data will ever arrive.
    */
   public void awaitReadable(long timeoutMillis) throws IOException {
-    if (!selector.isOpen()) {
-      return;
-    }
-    // If close() runs concurrently, Selector.close() wakes this blocked select() immediately
-    // (per its javadoc) rather than waiting out the timeout -- so afterward the selector may
-    // already be closed, hence the isOpen() check before touching selectedKeys().
-    selector.select(Math.max(1, timeoutMillis));
-    if (selector.isOpen()) {
+    try {
+      // If close() runs concurrently, Selector.close() wakes this blocked select() immediately
+      // (per its javadoc) rather than waiting out the timeout.
+      selector.select(Math.max(1, timeoutMillis));
       selector.selectedKeys().clear();
+    } catch (ClosedSelectorException e) {
+      // The tunnel was closed before or during the select(). Return, like after a wakeup; the next
+      // receive throws ClosedChannelException. Checking isOpen() first would not help, because
+      // close() may run between the check and the select().
     }
   }
 
@@ -327,7 +330,7 @@ public class SnapTunnel {
    * Afterwards, {@link #ensureConnected()} throws {@link ClosedChannelException}.
    */
   public void close() {
-    closed = true;
+    closedLatch.countDown();
     ScheduledExecutorService timer = keepaliveTimer;
     if (timer != null) {
       timer.shutdownNow();
@@ -364,7 +367,7 @@ public class SnapTunnel {
    * @throws ClosedChannelException if the tunnel has been closed with {@link #close()}.
    */
   private void ensureOpen() throws ClosedChannelException {
-    if (closed) {
+    if (isClosed()) {
       SnapHandshakeException cause = closedCause;
       throw cause != null ? new SnapTunnelClosedException(cause) : new ClosedChannelException();
     }
@@ -402,10 +405,15 @@ public class SnapTunnel {
             e.getMessage());
       }
       try {
-        Thread.sleep(delayMillis);
+        // Unlike Thread.sleep(), this returns as soon as close() is called; ensureOpen() then
+        // throws.
+        closedLatch.await(delayMillis, TimeUnit.MILLISECONDS);
       } catch (InterruptedException e) {
+        // await() cleared the interrupt status. Restore it: like an interruptible NIO channel, a
+        // ClosedByInterruptException leaves the thread's interrupt status set.
         Thread.currentThread().interrupt();
-        throw closeByInterrupt();
+        close();
+        throw new ClosedByInterruptException();
       }
       ensureOpen();
       delayMillis =
@@ -414,18 +422,9 @@ public class SnapTunnel {
     }
   }
 
-  /**
-   * Closes the tunnel because the current thread has been interrupted, like an interruptible NIO
-   * channel does.
-   */
-  private ClosedByInterruptException closeByInterrupt() {
-    close();
-    return new ClosedByInterruptException();
-  }
-
-  /** For testing: whether the tunnel has been closed, either explicitly or for good. */
+  /** Whether the tunnel has been closed, either explicitly or for good. */
   boolean isClosed() {
-    return closed;
+    return closedLatch.getCount() == 0;
   }
 
   /**
@@ -454,7 +453,7 @@ public class SnapTunnel {
    */
   public synchronized void ensureConnected() throws IOException {
     ensureOpen();
-    Session session = current;
+    Session session = sessions.current;
     if (session != null) {
       long ageNanos = nanoClock.getAsLong() - session.establishedAtNanos;
       if (ageNanos < REKEY_AFTER_NANOS) {
@@ -652,8 +651,7 @@ public class SnapTunnel {
               localTunnelAddress,
               nanoClock.getAsLong());
       // Keep the replaced session for decrypting packets that are still in flight.
-      previous = current;
-      current = next;
+      sessions = new Sessions(next, sessions.current);
       log.info("SNAP tunnel established, assigned address: {}", localTunnelAddress);
       startKeepaliveTimer();
     } catch (InvalidCipherTextException e) {
@@ -710,16 +708,18 @@ public class SnapTunnel {
       }
       // Blocks (no busy-polling) until data arrives, a concurrent receivePacket() hands over the
       // response (and wakes this selector), or the deadline is reached.
-      if (handshakeSelector.isOpen()) {
+      try {
         handshakeSelector.select(Math.max(1, TimeUnit.NANOSECONDS.toMillis(remainingNanos)));
-        if (handshakeSelector.isOpen()) {
-          handshakeSelector.selectedKeys().clear();
-        }
+        handshakeSelector.selectedKeys().clear();
+      } catch (ClosedSelectorException e) {
+        // close() ran concurrently. Report it as a checked exception, like the underlay would.
+        throw new ClosedChannelException();
       }
       // Selector.select() returns immediately while the interrupt status is set, so stop here
       // instead of spinning until the deadline (consistent with receivePacket()).
       if (Thread.currentThread().isInterrupted()) {
-        throw closeByInterrupt();
+        close();
+        throw new ClosedByInterruptException();
       }
     }
   }
@@ -798,7 +798,7 @@ public class SnapTunnel {
   }
 
   private void startKeepaliveTimer() {
-    if (keepaliveTimer != null || closed) {
+    if (keepaliveTimer != null || isClosed()) {
       return;
     }
     ScheduledThreadPoolExecutor timer =
@@ -815,7 +815,7 @@ public class SnapTunnel {
 
   private void scheduleKeepalive(long delayNanos) {
     ScheduledExecutorService timer = keepaliveTimer;
-    if (closed || timer == null) {
+    if (isClosed() || timer == null) {
       return;
     }
     try {
@@ -826,7 +826,7 @@ public class SnapTunnel {
   }
 
   private void keepaliveTick() {
-    if (closed || !underlay.isOpen()) {
+    if (isClosed() || !underlay.isOpen()) {
       ScheduledExecutorService timer = keepaliveTimer;
       if (timer != null) {
         timer.shutdown();
@@ -837,7 +837,7 @@ public class SnapTunnel {
     try {
       nextDelayNanos = sendKeepaliveIfIdle();
     } catch (IOException | RuntimeException e) {
-      if (closed) {
+      if (isClosed()) {
         // close() was called concurrently, or the failed re-handshake closed the tunnel for good
         // (already logged by ensureConnected()). Either way the timer has been shut down.
         log.debug("SNAP keepalive stopped: {}", e.toString());
@@ -859,7 +859,7 @@ public class SnapTunnel {
    */
   private synchronized long sendKeepaliveIfIdle() throws IOException {
     long intervalNanos = keepaliveIntervalNanos;
-    Session session = current;
+    Session session = sessions.current;
     if (session == null) {
       return intervalNanos;
     }
@@ -884,7 +884,7 @@ public class SnapTunnel {
   }
 
   public synchronized byte[] encrypt(byte[] scionPacket) {
-    Session session = current;
+    Session session = sessions.current;
     if (session == null) {
       throw new IllegalStateException("SNAP tunnel not connected");
     }
@@ -900,8 +900,9 @@ public class SnapTunnel {
   // Not `synchronized`: it is called by receivePacket() while another thread may hold the instance
   // lock for a whole handshake. It only reads the (immutable, volatile) session references.
   public byte[] decrypt(byte[] wireguardPacket) {
-    Session cur = current;
-    Session prev = previous;
+    Sessions both = sessions;
+    Session cur = both.current;
+    Session prev = both.previous;
     if (cur == null) {
       log.debug("SNAP decrypt: not established");
       return null;
@@ -956,7 +957,7 @@ public class SnapTunnel {
   }
 
   public InetSocketAddress localTunnelAddress() {
-    Session session = current;
+    Session session = sessions.current;
     return session == null ? null : session.localTunnelAddress;
   }
 
@@ -1015,7 +1016,8 @@ public class SnapTunnel {
           // clears that status either, awaitReadable() would otherwise return instantly forever,
           // spinning this loop instead of terminating.
           if (Thread.currentThread().isInterrupted()) {
-            throw closeByInterrupt();
+            close();
+            throw new ClosedByInterruptException();
           }
           continue;
         }
@@ -1178,6 +1180,21 @@ public class SnapTunnel {
   }
 
   /** Keys and indices of one established WireGuard session. */
+  /**
+   * The current session, used for sending and receiving, and the previous one (the session before
+   * the last re-handshake), used only for receiving packets that were in flight.
+   */
+  private static final class Sessions {
+    static final Sessions NONE = new Sessions(null, null);
+    final Session current;
+    final Session previous;
+
+    Sessions(Session current, Session previous) {
+      this.current = current;
+      this.previous = previous;
+    }
+  }
+
   private static final class Session {
     final int localIndex;
     final int peerIndex;

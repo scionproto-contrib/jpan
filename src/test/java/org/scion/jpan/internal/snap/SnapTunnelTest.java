@@ -738,6 +738,36 @@ class SnapTunnelTest {
   }
 
   @Test
+  void ensureConnected_closeDuringRegistrationBackoff_endsBackoffImmediately() throws Exception {
+    mockSnapService.failIdentityRegistrations(Integer.MAX_VALUE);
+    SnapTunnel session =
+        tunnel()
+            .controlClient(new SnapControlClient(mockSnapService.getControlUrl(), null))
+            .registrationMinDelay(60_000)
+            .build();
+
+    ExecutorService pool = Executors.newSingleThreadExecutor();
+    try {
+      Future<?> future =
+          pool.submit(
+              () -> {
+                session.ensureConnected();
+                return null;
+              });
+      waitFor(() -> mockSnapService.getRegisterIdentityCallCount() >= 1, 5000, "registration");
+      session.close();
+
+      // Without the close(), the backoff would last 60 s.
+      ExecutionException ex =
+          assertThrows(ExecutionException.class, () -> future.get(5, TimeUnit.SECONDS));
+      assertInstanceOf(ClosedChannelException.class, ex.getCause());
+      assertEquals(1, mockSnapService.getRegisterIdentityCallCount());
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
+  @Test
   void ensureConnected_identityRegistrationFailsTooOften_throwsCheckedException() {
     mockSnapService.failIdentityRegistrations(Integer.MAX_VALUE);
     SnapTunnel session =
