@@ -40,10 +40,10 @@ import org.scion.jpan.testutil.TestUtil;
 
 /**
  * Whitebox coverage for {@link SnapControlClient} branches the higher-level (always-plain-HTTP)
- * SNAP API tests never exercise: URL normalization, address parsing, the failOnError=true/false
- * split in {@link SnapControlClient#getDataPlaneAddress}, {@link
- * SnapControlClient#registerSnapTunIdentity}'s validation/response handling, the Authorization
- * header, and hostname verification over a genuine TLS connection.
+ * SNAP API tests never exercise: URL normalization, address parsing, the error handling of {@link
+ * SnapControlClient#getDataPlaneAddress}, {@link SnapControlClient#registerSnapTunIdentity}'s
+ * validation/response handling, the Authorization header, and hostname verification over a genuine
+ * TLS connection.
  */
 class SnapControlClientWhiteboxTest {
 
@@ -117,7 +117,7 @@ class SnapControlClientWhiteboxTest {
 
     SnapControlClient client = new SnapControlClient("https://localhost:" + server.getPort(), null);
 
-    assertNotNull(client.getDataPlaneAddress(true));
+    assertNotNull(client.getDataPlaneAddress());
   }
 
   @Test
@@ -139,7 +139,7 @@ class SnapControlClientWhiteboxTest {
 
     SnapControlClient client = new SnapControlClient("https://localhost:" + server.getPort(), null);
 
-    assertThrows(ScionRuntimeException.class, () -> client.getDataPlaneAddress(true));
+    assertNull(client.getDataPlaneAddress());
   }
 
   // -------------------------------------------------------------------------
@@ -147,21 +147,14 @@ class SnapControlClientWhiteboxTest {
   // -------------------------------------------------------------------------
 
   @Test
-  void getDataPlaneAddress_unreachableServer_failOnErrorTrue_throws() throws Exception {
+  void getDataPlaneAddress_unreachableServer_returnsNull() throws Exception {
     SnapControlClient client = new SnapControlClient("http://127.0.0.1:" + findDeadPort(), null);
 
-    assertThrows(ScionRuntimeException.class, () -> client.getDataPlaneAddress(true));
+    assertNull(client.getDataPlaneAddress());
   }
 
   @Test
-  void getDataPlaneAddress_unreachableServer_failOnErrorFalse_returnsNull() throws Exception {
-    SnapControlClient client = new SnapControlClient("http://127.0.0.1:" + findDeadPort(), null);
-
-    assertNull(client.getDataPlaneAddress(false));
-  }
-
-  @Test
-  void getDataPlaneAddress_malformedStaticKeyLength_failOnErrorTrue_throws() throws Exception {
+  void getDataPlaneAddress_malformedStaticKeyLength_returnsNull() throws Exception {
     server = new MockWebServer();
     ControlService.GetSnapDataPlaneAddressResponse malformed =
         ControlService.GetSnapDataPlaneAddressResponse.newBuilder()
@@ -174,7 +167,7 @@ class SnapControlClientWhiteboxTest {
     SnapControlClient client =
         new SnapControlClient("http://" + server.getHostName() + ":" + server.getPort(), null);
 
-    assertThrows(ScionRuntimeException.class, () -> client.getDataPlaneAddress(true));
+    assertNull(client.getDataPlaneAddress());
   }
 
   // -------------------------------------------------------------------------
@@ -255,7 +248,7 @@ class SnapControlClientWhiteboxTest {
         new SnapControlClient(
             "http://" + server.getHostName() + ":" + server.getPort(),
             SnapTokenSource.ofStatic(token));
-    client.getDataPlaneAddress(true);
+    client.getDataPlaneAddress();
 
     RecordedRequest recorded = server.takeRequest(2, TimeUnit.SECONDS);
     assertNotNull(recorded);
@@ -270,7 +263,7 @@ class SnapControlClientWhiteboxTest {
 
     SnapControlClient client =
         new SnapControlClient("http://" + server.getHostName() + ":" + server.getPort(), null);
-    client.getDataPlaneAddress(true);
+    client.getDataPlaneAddress();
 
     RecordedRequest recorded = server.takeRequest(2, TimeUnit.SECONDS);
     assertNotNull(recorded);

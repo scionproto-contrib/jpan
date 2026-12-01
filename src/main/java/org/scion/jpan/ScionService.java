@@ -156,7 +156,12 @@ public class ScionService {
       }
       return null;
     }
-    SnapDataplaneDetails dataPlane = snapControlClient.getDataPlaneAddress(isSnapRequired);
+    SnapDataplaneDetails dataPlane = snapControlClient.getDataPlaneAddress();
+    if (dataPlane == null && isSnapRequired) {
+      throw new ScionRuntimeException(
+          "SNAP is required, but the SNAP data plane address could not be retrieved from "
+              + snapControlClient.getUrl());
+    }
     if (dataPlane != null) {
       LOG.info(
           "SNAP mode enabled: control={} dataplane={} snap_tun_control={}",

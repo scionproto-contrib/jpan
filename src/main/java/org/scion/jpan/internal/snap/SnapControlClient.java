@@ -71,7 +71,7 @@ public class SnapControlClient {
     if (snapControlNodes.isEmpty()) {
       return null;
     }
-    // TODO Choosing only may be alright if the server mixes them up.
+    // TODO Only the first node is used; the others could serve as fallbacks.
     String address = snapControlNodes.get(0).getAddress();
     return new SnapControlClient(address, localAS.getSnapTokenSource());
   }
@@ -109,7 +109,11 @@ public class SnapControlClient {
     return host.indexOf(':') >= 0 || IPV4_LITERAL.matcher(host).matches();
   }
 
-  public SnapDataplaneDetails getDataPlaneAddress(boolean failOnError) {
+  /**
+   * @return the SNAP data plane details, or {@code null} if they could not be retrieved (the reason
+   *     is logged).
+   */
+  public SnapDataplaneDetails getDataPlaneAddress() {
     try {
       byte[] responseBytes =
           post(
@@ -129,11 +133,8 @@ public class SnapControlClient {
       }
       return new SnapDataplaneDetails(
           (InetSocketAddress) dpAddress, snapTunControl, serverStaticX25519, tokenSource);
-    } catch (IOException e) {
-      LOG.error("SNAP GetSnapDataPlaneAddress failed: {}", e.getMessage());
-      if (failOnError) {
-        throw new ScionRuntimeException("SNAP GetSnapDataPlaneAddress failed", e);
-      }
+    } catch (IOException | IllegalArgumentException e) {
+      LOG.error("SNAP GetSnapDataPlaneAddress failed: {}", e.toString());
       return null;
     }
   }
