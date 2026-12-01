@@ -37,8 +37,6 @@ import org.slf4j.LoggerFactory;
 
 public class MockPathService {
 
-  public static final int DEFAULT_PORT_0 = 48080;
-  public static final int DEFAULT_PORT_1 = 58080;
   private static final String MIME = "application/proto";
   private static final Logger logger = LoggerFactory.getLogger(MockPathService.class.getName());
   private final AtomicInteger callCount = new AtomicInteger();
@@ -52,8 +50,13 @@ public class MockPathService {
     this.asInfos = asInfos;
   }
 
-  public static MockPathService start(int port, List<AsInfo> asInfos) {
-    return new MockPathService(asInfos).startInternal(port);
+  /**
+   * Starts a path service on a free port chosen by the OS, see {@link #getPort()}. A fixed port
+   * would make tests flaky: ports in the OS's ephemeral range may be in use by the local end of any
+   * outgoing TCP connection, e.g. an idle pooled HTTP connection of an earlier test.
+   */
+  public static MockPathService start(List<AsInfo> asInfos) {
+    return new MockPathService(asInfos).startInternal(0);
   }
 
   public int getAndResetCallCount() {

@@ -19,7 +19,7 @@ import com.google.gson.stream.JsonWriter;
 import java.io.*;
 import java.net.*;
 import java.nio.ByteBuffer;
-import java.nio.channels.ClosedByInterruptException;
+import java.nio.channels.AsynchronousCloseException;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
 import java.nio.charset.Charset;
@@ -45,7 +45,7 @@ public class MockBootstrapServer implements Closeable {
   private static final Logger logger = LoggerFactory.getLogger(MockBootstrapServer.class.getName());
   private final ExecutorService executor;
   private final AtomicInteger callCount = new AtomicInteger();
-  private final Barrier barrier = new Barrier(1);
+  private final ServerSocketChannel serverChannel;
   private final InetSocketAddress serverSocket;
   private final AsInfo asInfo;
 
@@ -53,21 +53,23 @@ public class MockBootstrapServer implements Closeable {
     getAndResetCallCount();
     Path configResource = JsonFileParser.toResourcePath(configPath);
     asInfo = JsonFileParser.parseTopology(topoDir);
-    executor = Executors.newSingleThreadExecutor();
     Path topoFile = topoDir.resolve("topology.json");
     // Explicit binding to "localhost" to avoid automatic binding to IPv6 which is not
     // supported by GitHub CI (https://github.com/actions/runner-images/issues/668).
-    if (ipV4) {
-      serverSocket = new InetSocketAddress("127.0.0.1", 45678);
-    } else {
-      serverSocket = new InetSocketAddress("::1", 45678);
+    // Port 0: the OS chooses a free port. A fixed port would make tests flaky: ports in the OS's
+    // ephemeral range may be in use by the local end of any outgoing TCP connection.
+    // Binding here (not in the server thread) also means that a failure is reported instead of
+    // leaving the constructor waiting for a server that never starts.
+    InetSocketAddress bindAddress = new InetSocketAddress(ipV4 ? "127.0.0.1" : "::1", 0);
+    try {
+      serverChannel = ServerSocketChannel.open();
+      serverChannel.bind(bindAddress);
+      serverSocket = (InetSocketAddress) serverChannel.getLocalAddress();
+    } catch (IOException e) {
+      throw new UncheckedIOException("Could not bind topology server to " + bindAddress, e);
     }
-    // serverSocket = new InetSocketAddress("::1", 45678);//InetAddress.getLoopbackAddress(),
-    // 45678); // TODO remove/implem,ent
+    executor = Executors.newSingleThreadExecutor();
     executor.submit(new TopologyServerImpl(JsonFileParser.readResource(topoFile), configResource));
-
-    // Wait for sever socket address to be ready
-    barrier.await();
 
     if (installNaptr) {
       InetSocketAddress topoAddr = serverSocket;
@@ -104,6 +106,12 @@ public class MockBootstrapServer implements Closeable {
   @Override
   public void close() {
     System.clearProperty(Constants.PROPERTY_BOOTSTRAP_NAPTR_NAME);
+    try {
+      // Also releases the port if the server thread has not started yet.
+      serverChannel.close();
+    } catch (IOException e) {
+      logger.error("Error closing topology server socket: {}", e.getMessage());
+    }
     try {
       executor.shutdownNow();
       if (!executor.awaitTermination(5, TimeUnit.SECONDS)) {
@@ -183,12 +191,9 @@ public class MockBootstrapServer implements Closeable {
 
     @Override
     public void run() {
-      try (ServerSocketChannel chnLocal = ServerSocketChannel.open()) {
-        chnLocal.bind(serverSocket);
-        chnLocal.configureBlocking(true);
+      try (ServerSocketChannel chnLocal = serverChannel) {
         ByteBuffer buffer = ByteBuffer.allocate(66000);
         logger.info("Topology server started on port {}", chnLocal.getLocalAddress());
-        barrier.countDown();
         while (true) {
           SocketChannel ss = chnLocal.accept();
           ss.read(buffer);
@@ -229,8 +234,8 @@ public class MockBootstrapServer implements Closeable {
           buffer.clear();
         }
 
-      } catch (ClosedByInterruptException e) {
-        throw new RuntimeException(e);
+      } catch (AsynchronousCloseException e) {
+        // close() closed the socket or interrupted this thread (ClosedByInterruptException).
       } catch (IOException e) {
         logger.error(e.getMessage());
         throw new RuntimeException(e);
