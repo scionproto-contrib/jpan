@@ -56,18 +56,18 @@ public class MockPathService {
    * outgoing TCP connection, e.g. an idle pooled HTTP connection of an earlier test.
    */
   public static MockPathService start(List<AsInfo> asInfos) {
-    return new MockPathService(asInfos).startInternal(0);
+    return new MockPathService(asInfos).startInternal();
   }
 
   public int getAndResetCallCount() {
     return callCount.getAndSet(0);
   }
 
-  private MockPathService startInternal(int port) {
+  private MockPathService startInternal() {
     try {
-      pathService = new MockPathService.PathServiceImpl(port);
+      pathService = new MockPathService.PathServiceImpl();
     } catch (IOException e) {
-      throw new RuntimeException("port=" + port + ";api=" + Config.getNApiSegmentServiceName(), e);
+      throw new RuntimeException("api=" + Config.getNApiSegmentServiceName(), e);
     }
 
     // Wait for server to start
@@ -75,7 +75,7 @@ public class MockPathService {
       TestUtil.sleep(1);
     }
 
-    logger.info("Path service started, listening on port {}", port);
+    logger.info("Path service started, listening on port {}", getPort());
 
     Runtime.getRuntime().addShutdownHook(new Thread(() -> pathService.stop()));
     return this;
@@ -125,8 +125,8 @@ public class MockPathService {
     final Map<String, List<Seg.PathSegment>> responsesCORE = new ConcurrentHashMap<>();
     final Map<String, List<Seg.PathSegment>> responsesDOWN = new ConcurrentHashMap<>();
 
-    public PathServiceImpl(int port) throws IOException {
-      super(port);
+    public PathServiceImpl() throws IOException {
+      super(0); // free port chosen by the OS
       super.start();
     }
 
