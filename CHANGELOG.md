@@ -263,6 +263,8 @@ TODO Snap
   [#331](https://github.com/scionproto-contrib/jpan/pull/331)
 - SNAP: cleanup. SNAP failures are reported with standard exceptions only.
   [#332](https://github.com/scionproto-contrib/jpan/pull/332)
+- SNAP: receiving no longer allocates a 64 KB buffer per packet.
+  [#333](https://github.com/scionproto-contrib/jpan/pull/333)
 
 ## [0.8.2] - 2026-11-17
 
