@@ -239,7 +239,7 @@ TODO Snap
   [#323](https://github.com/scionproto-contrib/jpan/pull/323)
 - SNAP: handle WireGuard cookie replies (mac2) so that handshakes succeed when the data plane
   is under load.
-  [#TBD](https://github.com/scionproto-contrib/jpan/pull/TBD)
+  [#324](https://github.com/scionproto-contrib/jpan/pull/324)
 
 
 ## [0.8.2] - 2026-11-17
