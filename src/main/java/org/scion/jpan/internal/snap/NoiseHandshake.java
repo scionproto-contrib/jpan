@@ -1,0 +1,378 @@
+// Copyright 2026 ETH Zurich
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package org.scion.jpan.internal.snap;
+
+import java.net.InetSocketAddress;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.security.SecureRandom;
+import java.util.Arrays;
+import java.util.concurrent.TimeUnit;
+import org.bouncycastle.crypto.InvalidCipherTextException;
+import org.bouncycastle.crypto.digests.Blake2sDigest;
+import org.bouncycastle.crypto.macs.HMac;
+import org.bouncycastle.crypto.modes.ChaCha20Poly1305;
+import org.bouncycastle.crypto.params.AEADParameters;
+import org.bouncycastle.crypto.params.KeyParameter;
+import org.bouncycastle.crypto.params.X25519PrivateKeyParameters;
+import org.bouncycastle.crypto.params.X25519PublicKeyParameters;
+
+/**
+ * The initiator side of the SNAP-specific WireGuard (Noise IK) handshake from ana-gotatun, plus the
+ * WireGuard cryptographic primitives. Stateless: no I/O, no clock and no mutable fields, so every
+ * step can be tested in isolation.
+ */
+final class NoiseHandshake {
+
+  private static final byte[] LABEL_MAC1 =
+      "mac1----".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+  private static final byte[] LABEL_COOKIE =
+      "cookie--".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+  private static final byte[] INITIAL_CHAIN_KEY =
+      new byte[] {
+        96,
+        (byte) 226,
+        109,
+        (byte) 174,
+        (byte) 243,
+        39,
+        (byte) 239,
+        (byte) 192,
+        46,
+        (byte) 195,
+        53,
+        (byte) 226,
+        (byte) 160,
+        37,
+        (byte) 210,
+        (byte) 208,
+        22,
+        (byte) 235,
+        66,
+        6,
+        (byte) 248,
+        114,
+        119,
+        (byte) 245,
+        45,
+        56,
+        (byte) 209,
+        (byte) 152,
+        (byte) 139,
+        120,
+        (byte) 205,
+        54
+      };
+  private static final byte[] INITIAL_CHAIN_HASH =
+      new byte[] {
+        34,
+        17,
+        (byte) 179,
+        97,
+        8,
+        26,
+        (byte) 197,
+        102,
+        105,
+        18,
+        67,
+        (byte) 219,
+        69,
+        (byte) 138,
+        (byte) 213,
+        50,
+        45,
+        (byte) 156,
+        108,
+        102,
+        34,
+        (byte) 147,
+        (byte) 232,
+        (byte) 183,
+        14,
+        (byte) 225,
+        (byte) 156,
+        101,
+        (byte) 186,
+        7,
+        (byte) 158,
+        (byte) 243
+      };
+  private static final int KEY_LEN = 32;
+
+  /**
+   * A cookie from a cookie reply is valid for 120s (the responder rotates its cookie secret every
+   * two minutes); like the WireGuard reference implementation, stop using it 5s early to allow for
+   * latency.
+   */
+  static final long COOKIE_VALID_NANOS = TimeUnit.SECONDS.toNanos(120 - 5);
+
+  /** Offset of mac2 in a handshake init, i.e. length of the data covered by mac2. */
+  private static final int HANDSHAKE_INIT_MAC2_OFFSET = WireGuardPacket.HANDSHAKE_INIT_LEN - 16;
+
+  private NoiseHandshake() {}
+
+  /** The initiator state of one handshake initiation. */
+  static final class Initiation {
+    final int localIndex;
+    final X25519PrivateKeyParameters ephemeralPrivate;
+    final byte[] chainingKey;
+    final byte[] hash;
+    final byte[] packet;
+    // The AAD of the encrypted cookie in a cookie reply to this init.
+    final byte[] mac1;
+    // The PSK when this init was built; a token renewal may replace it meanwhile.
+    final byte[] presharedKey;
+
+    private Initiation(
+        int localIndex,
+        X25519PrivateKeyParameters ephemeralPrivate,
+        byte[] chainingKey,
+        byte[] hash,
+        byte[] packet,
+        byte[] mac1,
+        byte[] presharedKey) {
+      this.localIndex = localIndex;
+      this.ephemeralPrivate = ephemeralPrivate;
+      this.chainingKey = chainingKey;
+      this.hash = hash;
+      this.packet = packet;
+      this.mac1 = mac1;
+      this.presharedKey = presharedKey;
+    }
+  }
+
+  /** The outcome of a completed handshake. */
+  static final class Keys {
+    final byte[] sendKey;
+    final byte[] recvKey;
+    final InetSocketAddress assignedAddress;
+
+    private Keys(byte[] sendKey, byte[] recvKey, InetSocketAddress assignedAddress) {
+      this.sendKey = sendKey;
+      this.recvKey = recvKey;
+      this.assignedAddress = assignedAddress;
+    }
+  }
+
+  /**
+   * Builds a fresh handshake initiation with a new ephemeral key.
+   *
+   * @param cookie the cookie of the last cookie reply, for mac2; {@code null} if there is none.
+   */
+  static Initiation createInitiation(
+      int localIndex,
+      byte[] peerStatic,
+      X25519PrivateKeyParameters localStaticPrivate,
+      byte[] localStaticPublic,
+      byte[] presharedKey,
+      byte[] cookie,
+      SecureRandom random)
+      throws InvalidCipherTextException {
+    X25519PublicKeyParameters peerStaticPublic = new X25519PublicKeyParameters(peerStatic, 0);
+
+    X25519PrivateKeyParameters ephemeralPrivate = new X25519PrivateKeyParameters(random);
+    byte[] ephemeralPublic = ephemeralPrivate.generatePublicKey().getEncoded();
+
+    byte[] chainingKey = Arrays.copyOf(INITIAL_CHAIN_KEY, KEY_LEN);
+    byte[] hash = Arrays.copyOf(INITIAL_CHAIN_HASH, KEY_LEN);
+    hash = b2sHash(hash, peerStatic);
+    hash = b2sHash(hash, ephemeralPublic);
+    chainingKey = b2sHmac(b2sHmac(chainingKey, ephemeralPublic), new byte[] {0x01});
+
+    byte[] temp = b2sHmac(chainingKey, diffieHellman(ephemeralPrivate, peerStaticPublic));
+    chainingKey = b2sHmac(temp, new byte[] {0x01});
+    byte[] key = b2sHmac2(temp, chainingKey, new byte[] {0x02});
+    byte[] encryptedStatic = aeadChaCha20Seal(key, 0, localStaticPublic, hash);
+
+    hash = b2sHash(hash, encryptedStatic);
+    temp = b2sHmac(chainingKey, diffieHellman(localStaticPrivate, peerStaticPublic));
+    chainingKey = b2sHmac(temp, new byte[] {0x01});
+    key = b2sHmac2(temp, chainingKey, new byte[] {0x02});
+    byte[] encryptedTimestamp = aeadChaCha20Seal(key, 0, tai64nStamp(), hash);
+
+    hash = b2sHash(hash, encryptedTimestamp);
+
+    byte[] noisePayload = new byte[108];
+    ByteBuffer.wrap(noisePayload).put(ephemeralPublic).put(encryptedStatic).put(encryptedTimestamp);
+    byte[] mac1 = computeMac1(peerStatic, localIndex, noisePayload);
+    byte[] packet =
+        WireGuardPacket.buildHandshakeInit(localIndex, noisePayload, mac1, new byte[16]);
+    setMac2(packet, cookie);
+    return new Initiation(
+        localIndex, ephemeralPrivate, chainingKey, hash, packet, mac1, presharedKey);
+  }
+
+  /**
+   * Completes the handshake with the responder's response to {@code init}.
+   *
+   * @throws InvalidCipherTextException if the response could not be authenticated, e.g. because of
+   *     a wrong server key or PSK.
+   * @throws IllegalArgumentException if the (authenticated) assigned address is invalid.
+   */
+  static Keys complete(
+      Initiation init,
+      WireGuardPacket.HandshakeResponse response,
+      X25519PrivateKeyParameters localStaticPrivate)
+      throws InvalidCipherTextException {
+    byte[] hash = init.hash;
+    byte[] chainingKey = init.chainingKey;
+    byte[] responseEphemeral = Arrays.copyOfRange(response.noisePayload68, 0, 32);
+    byte[] responseSocketAddrCipher = Arrays.copyOfRange(response.noisePayload68, 32, 68);
+    X25519PublicKeyParameters responseEphemeralPublic =
+        new X25519PublicKeyParameters(responseEphemeral, 0);
+
+    hash = b2sHash(hash, responseEphemeral);
+    byte[] temp = b2sHmac(chainingKey, responseEphemeral);
+    chainingKey = b2sHmac(temp, new byte[] {0x01});
+    temp = b2sHmac(chainingKey, diffieHellman(init.ephemeralPrivate, responseEphemeralPublic));
+    chainingKey = b2sHmac(temp, new byte[] {0x01});
+    temp = b2sHmac(chainingKey, diffieHellman(localStaticPrivate, responseEphemeralPublic));
+    chainingKey = b2sHmac(temp, new byte[] {0x01});
+    temp = b2sHmac(chainingKey, init.presharedKey);
+    chainingKey = b2sHmac(temp, new byte[] {0x01});
+    byte[] temp2 = b2sHmac2(temp, chainingKey, new byte[] {0x02});
+    byte[] key = b2sHmac2(temp, temp2, new byte[] {0x03});
+    hash = b2sHash(hash, temp2);
+
+    byte[] assignedSockAddr = aeadChaCha20Open(key, 0, responseSocketAddrCipher, hash, 20);
+    InetSocketAddress assignedAddress = WireGuardPacket.parseSocketAddress(assignedSockAddr);
+
+    byte[] temp1 = b2sHmac(chainingKey, new byte[0]);
+    byte[] sendKey = b2sHmac(temp1, new byte[] {0x01});
+    byte[] recvKey = b2sHmac2(temp1, sendKey, new byte[] {0x02});
+    return new Keys(sendKey, recvKey, assignedAddress);
+  }
+
+  /**
+   * Sets mac2 of the handshake init: MAC(cookie, init[0:offsetof(mac2)]) if a cookie is given, all
+   * zeros otherwise.
+   */
+  static void setMac2(byte[] initPacket, byte[] cookie) {
+    byte[] mac2 =
+        cookie != null
+            ? b2sKeyedMac16(cookie, Arrays.copyOf(initPacket, HANDSHAKE_INIT_MAC2_OFFSET))
+            : new byte[16];
+    System.arraycopy(mac2, 0, initPacket, HANDSHAKE_INIT_MAC2_OFFSET, 16);
+  }
+
+  /**
+   * Decrypts the cookie of a cookie reply.
+   *
+   * @param mac1 mac1 of the handshake init that the reply answers, the AAD of the encrypted cookie
+   * @throws InvalidCipherTextException if the cookie could not be decrypted
+   */
+  static byte[] decryptCookie(WireGuardPacket.CookieReply reply, byte[] peerStatic, byte[] mac1)
+      throws InvalidCipherTextException {
+    // encrypted_cookie = XAEAD(HASH(LABEL_COOKIE || responder.static_public), nonce, cookie,
+    //                          last_sent_msg.mac1)
+    byte[] key = b2sHash(LABEL_COOKIE, peerStatic);
+    return XChaCha20Poly1305.open(key, reply.nonce, reply.encryptedCookie, mac1);
+  }
+
+  private static byte[] computeMac1(byte[] peerStatic, int senderIndex, byte[] noisePayload) {
+    byte[] packetWithoutMac = new byte[8 + noisePayload.length];
+    ByteBuffer.wrap(packetWithoutMac)
+        .order(ByteOrder.LITTLE_ENDIAN)
+        .putInt(WireGuardPacket.TYPE_HANDSHAKE_INIT)
+        .putInt(senderIndex)
+        .put(noisePayload);
+
+    byte[] mac1Key = b2sHash(LABEL_MAC1, peerStatic);
+    return b2sKeyedMac16(mac1Key, packetWithoutMac);
+  }
+
+  private static byte[] diffieHellman(
+      X25519PrivateKeyParameters privateKey, X25519PublicKeyParameters publicKey) {
+    byte[] secret = new byte[32];
+    privateKey.generateSecret(publicKey, secret, 0);
+    return secret;
+  }
+
+  static byte[] aeadChaCha20Seal(byte[] key, long counter, byte[] data, byte[] aad)
+      throws InvalidCipherTextException {
+    byte[] nonce = new byte[12];
+    ByteBuffer nonceBuffer = ByteBuffer.wrap(nonce).order(ByteOrder.LITTLE_ENDIAN);
+    nonceBuffer.position(4);
+    nonceBuffer.putLong(counter);
+    ChaCha20Poly1305 cipher = new ChaCha20Poly1305();
+    cipher.init(true, new AEADParameters(new KeyParameter(key), 128, nonce, aad));
+    byte[] out = new byte[cipher.getOutputSize(data.length)];
+    int len = cipher.processBytes(data, 0, data.length, out, 0);
+    len += cipher.doFinal(out, len);
+    return Arrays.copyOf(out, len);
+  }
+
+  static byte[] aeadChaCha20Open(byte[] key, long counter, byte[] data, byte[] aad, int plainLen)
+      throws InvalidCipherTextException {
+    byte[] nonce = new byte[12];
+    ByteBuffer nonceBuffer = ByteBuffer.wrap(nonce).order(ByteOrder.LITTLE_ENDIAN);
+    nonceBuffer.position(4);
+    nonceBuffer.putLong(counter);
+    ChaCha20Poly1305 cipher = new ChaCha20Poly1305();
+    cipher.init(false, new AEADParameters(new KeyParameter(key), 128, nonce, aad));
+    byte[] out = new byte[Math.max(plainLen, cipher.getOutputSize(data.length))];
+    int len = cipher.processBytes(data, 0, data.length, out, 0);
+    len += cipher.doFinal(out, len);
+    return Arrays.copyOf(out, len);
+  }
+
+  private static byte[] tai64nStamp() {
+    final long tai64Base = (1L << 62) + 37;
+    long nowMillis = System.currentTimeMillis();
+    long secs = Math.floorDiv(nowMillis, 1000L);
+    long nanos = Math.floorMod(nowMillis, 1000L) * 1_000_000L;
+    ByteBuffer out = ByteBuffer.allocate(12).order(ByteOrder.BIG_ENDIAN);
+    out.putLong(secs + tai64Base);
+    out.putInt((int) nanos);
+    return out.array();
+  }
+
+  private static byte[] b2sHash(byte[] data1, byte[] data2) {
+    Blake2sDigest digest = new Blake2sDigest(256);
+    digest.update(data1, 0, data1.length);
+    digest.update(data2, 0, data2.length);
+    byte[] out = new byte[32];
+    digest.doFinal(out, 0);
+    return out;
+  }
+
+  private static byte[] b2sHmac(byte[] key, byte[] data1) {
+    HMac hmac = new HMac(new Blake2sDigest(256));
+    hmac.init(new KeyParameter(key));
+    hmac.update(data1, 0, data1.length);
+    byte[] out = new byte[32];
+    hmac.doFinal(out, 0);
+    return out;
+  }
+
+  private static byte[] b2sHmac2(byte[] key, byte[] data1, byte[] data2) {
+    HMac hmac = new HMac(new Blake2sDigest(256));
+    hmac.init(new KeyParameter(key));
+    hmac.update(data1, 0, data1.length);
+    hmac.update(data2, 0, data2.length);
+    byte[] out = new byte[32];
+    hmac.doFinal(out, 0);
+    return out;
+  }
+
+  private static byte[] b2sKeyedMac16(byte[] key, byte[] data1) {
+    Blake2sDigest digest = new Blake2sDigest(key, 16, null, null);
+    digest.update(data1, 0, data1.length);
+    byte[] out = new byte[16];
+    digest.doFinal(out, 0);
+    return out;
+  }
+}
