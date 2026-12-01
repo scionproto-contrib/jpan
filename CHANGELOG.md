@@ -260,7 +260,7 @@ TODO Snap
   [#330](https://github.com/scionproto-contrib/jpan/pull/330)
 - SNAP: all tunnels (channels) of a `ScionService` share one client identity, like the Rust
   client. Before, every channel generated and registered its own key pair.
-  [#TBD](https://github.com/scionproto-contrib/jpan/pull/TBD)
+  [#331](https://github.com/scionproto-contrib/jpan/pull/331)
 
 ## [0.8.2] - 2026-11-17
 
