@@ -36,6 +36,7 @@ import org.bouncycastle.crypto.params.KeyParameter;
 import org.bouncycastle.crypto.params.X25519PrivateKeyParameters;
 import org.bouncycastle.crypto.params.X25519PublicKeyParameters;
 import org.scion.jpan.internal.snap.SnapTunnel;
+import org.scion.jpan.internal.snap.XChaCha20Poly1305;
 import org.scion.jpan.proto.snap.ControlService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -58,6 +59,7 @@ public class MockSnapService implements AutoCloseable {
   private static final int TYPE_HANDSHAKE_INIT = 1;
 
   private static final int TYPE_HANDSHAKE_RESPONSE = 2;
+  private static final int TYPE_COOKIE_REPLY = 3;
   private static final int TYPE_DATA = 4;
 
   // These must be identical to the constants in SnapTunnel.
@@ -185,8 +187,15 @@ public class MockSnapService implements AutoCloseable {
   // SNAP data plane, the mock consumes these instead of relaying them.
   private final AtomicInteger keepaliveCount = new AtomicInteger();
 
+  // Off by default: when set, the dataplane behaves as if under load and answers every handshake
+  // init without a valid mac2 with a cookie reply (like ana-gotatun's RateLimiter).
+  private volatile boolean underLoad;
+  private final byte[] cookieSecret = new byte[32];
+  private final AtomicInteger cookieReplyCount = new AtomicInteger();
+
   private MockSnapService(int httpPort, String expectedToken) throws IOException {
     SecureRandom rng = new SecureRandom();
+    rng.nextBytes(cookieSecret);
     staticPrivate = new X25519PrivateKeyParameters(rng);
     staticPublic = staticPrivate.generatePublicKey().getEncoded();
 
@@ -239,6 +248,19 @@ public class MockSnapService implements AutoCloseable {
       throw new IllegalStateException("no client has completed a handshake");
     }
     dataplaneChannel.send(ByteBuffer.wrap(buildDataReply(new byte[0])), to);
+  }
+
+  /**
+   * Simulates a data plane under load: handshake inits are only answered if they carry a valid
+   * mac2; otherwise a cookie reply is sent (see WireGuard whitepaper section 5.4.7).
+   */
+  public void setUnderLoad(boolean underLoad) {
+    this.underLoad = underLoad;
+  }
+
+  /** Number of cookie replies sent by this mock. */
+  public int getCookieReplyCount() {
+    return cookieReplyCount.get();
   }
 
   /** Number of times a client has called {@code RegisterSnapTunIdentity} on this mock. */
@@ -323,6 +345,15 @@ public class MockSnapService implements AutoCloseable {
               log.debug("Dropping SNAP handshake init from {}", sender);
               continue;
             }
+          }
+          if (type == TYPE_HANDSHAKE_INIT && underLoad && !hasValidMac2(packet, sender)) {
+            byte[] cookieReply = buildCookieReply(packet, sender);
+            if (cookieReply != null) {
+              dataplaneChannel.send(ByteBuffer.wrap(cookieReply), sender);
+              cookieReplyCount.incrementAndGet();
+              log.debug("Sent SNAP cookie reply to {}", sender);
+            }
+          } else if (type == TYPE_HANDSHAKE_INIT) {
             byte[] response = processHandshakeInit(packet);
             if (response != null) {
               clientAddress = sender;
@@ -441,6 +472,47 @@ public class MockSnapService implements AutoCloseable {
       return response;
     } catch (InvalidCipherTextException e) {
       log.error("MockSnapService: crypto error during handshake", e);
+      return null;
+    }
+  }
+
+  /** The cookie for a sender: MAC(secret, sender IP address), as in ana-gotatun's RateLimiter. */
+  private byte[] currentCookie(InetSocketAddress sender) {
+    return b2sKeyedMac16(cookieSecret, sender.getAddress().getAddress());
+  }
+
+  private boolean hasValidMac2(byte[] packet, InetSocketAddress sender) {
+    if (packet.length != 148) {
+      return false;
+    }
+    byte[] expected = b2sKeyedMac16(currentCookie(sender), Arrays.copyOf(packet, 132));
+    return Arrays.equals(expected, Arrays.copyOfRange(packet, 132, 148));
+  }
+
+  /**
+   * Builds a cookie reply: type(4) + receiverIdx(4) + nonce(24) + XAEAD(HASH(LABEL_COOKIE ||
+   * static_public), nonce, cookie, mac1)(32).
+   */
+  private byte[] buildCookieReply(byte[] initPacket, InetSocketAddress sender) {
+    if (initPacket.length != 148) {
+      return null;
+    }
+    int senderIndex = ByteBuffer.wrap(initPacket).order(ByteOrder.LITTLE_ENDIAN).getInt(4);
+    byte[] mac1 = Arrays.copyOfRange(initPacket, 116, 132);
+    byte[] nonce = new byte[24];
+    new SecureRandom().nextBytes(nonce);
+    byte[] key =
+        b2sHash("cookie--".getBytes(java.nio.charset.StandardCharsets.US_ASCII), staticPublic);
+    try {
+      byte[] encryptedCookie = XChaCha20Poly1305.seal(key, nonce, currentCookie(sender), mac1);
+      ByteBuffer out = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN);
+      out.putInt(TYPE_COOKIE_REPLY);
+      out.putInt(senderIndex);
+      out.put(nonce);
+      out.put(encryptedCookie);
+      return out.array();
+    } catch (InvalidCipherTextException e) {
+      log.error("MockSnapService: crypto error building cookie reply", e);
       return null;
     }
   }
@@ -793,6 +865,14 @@ public class MockSnapService implements AutoCloseable {
     hmac.update(data2, 0, data2.length);
     byte[] out = new byte[32];
     hmac.doFinal(out, 0);
+    return out;
+  }
+
+  private static byte[] b2sKeyedMac16(byte[] key, byte[] data) {
+    Blake2sDigest digest = new Blake2sDigest(key, 16, null, null);
+    digest.update(data, 0, data.length);
+    byte[] out = new byte[16];
+    digest.doFinal(out, 0);
     return out;
   }
 

@@ -23,6 +23,9 @@ final class WireGuardPacket {
   static final int TYPE_COOKIE_REPLY = 3;
   static final int TYPE_DATA = 4;
 
+  static final int HANDSHAKE_INIT_LEN = 148;
+  static final int COOKIE_REPLY_LEN = 64;
+
   private WireGuardPacket() {}
 
   static int packetType(byte[] packet) {
@@ -34,7 +37,7 @@ final class WireGuardPacket {
 
   static byte[] buildHandshakeInit(
       int senderIndex, byte[] noisePayload108, byte[] mac1, byte[] mac2) {
-    ByteBuffer out = ByteBuffer.allocate(148).order(ByteOrder.LITTLE_ENDIAN);
+    ByteBuffer out = ByteBuffer.allocate(HANDSHAKE_INIT_LEN).order(ByteOrder.LITTLE_ENDIAN);
     out.putInt(TYPE_HANDSHAKE_INIT);
     out.putInt(senderIndex);
     out.put(noisePayload108);
@@ -57,6 +60,26 @@ final class WireGuardPacket {
     byte[] noisePayload68 = new byte[68];
     in.get(noisePayload68);
     return new HandshakeResponse(senderIndex, receiverIndex, noisePayload68);
+  }
+
+  /**
+   * Parses a cookie reply: type(4) || receiver index(4) || nonce(24) || encrypted cookie(16+16).
+   */
+  static CookieReply parseCookieReply(byte[] packet) {
+    if (packet.length != COOKIE_REPLY_LEN) {
+      return null;
+    }
+    ByteBuffer in = ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN);
+    int type = in.getInt();
+    if (type != TYPE_COOKIE_REPLY) {
+      return null;
+    }
+    int receiverIndex = in.getInt();
+    byte[] nonce = new byte[24];
+    in.get(nonce);
+    byte[] encryptedCookie = new byte[32];
+    in.get(encryptedCookie);
+    return new CookieReply(receiverIndex, nonce, encryptedCookie);
   }
 
   static byte[] buildDataPacket(int receiverIndex, long counter, byte[] ciphertext) {
@@ -93,6 +116,18 @@ final class WireGuardPacket {
       this.senderIndex = senderIndex;
       this.receiverIndex = receiverIndex;
       this.noisePayload68 = noisePayload68;
+    }
+  }
+
+  static final class CookieReply {
+    final int receiverIndex;
+    final byte[] nonce;
+    final byte[] encryptedCookie;
+
+    CookieReply(int receiverIndex, byte[] nonce, byte[] encryptedCookie) {
+      this.receiverIndex = receiverIndex;
+      this.nonce = nonce;
+      this.encryptedCookie = encryptedCookie;
     }
   }
 
