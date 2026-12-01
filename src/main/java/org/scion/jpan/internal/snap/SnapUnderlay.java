@@ -79,7 +79,11 @@ public final class SnapUnderlay {
       InetSocketAddress dataPlaneAddress,
       byte[] peerStaticKey,
       SnapIdentity identity) {
-    SnapTunnel tunnel = new SnapTunnel(channel, dataPlaneAddress, peerStaticKey, identity);
+    SnapTunnel tunnel =
+        SnapTunnel.builder(dataPlaneAddress, peerStaticKey)
+            .underlay(channel)
+            .identity(identity)
+            .build();
     return new SnapUnderlay(tunnel);
   }
 

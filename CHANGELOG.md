@@ -241,7 +241,7 @@ TODO Snap
   is under load.
   [#324](https://github.com/scionproto-contrib/jpan/pull/324)
 - SNAP: close the tunnel if a re-handshake assigns a different address; send/receive then fail
-  with `SnapTunnelClosedException`.
+  with a `ClosedChannelException`.
   [#325](https://github.com/scionproto-contrib/jpan/pull/325)
 - SNAP: renew the SNAP token (obtained with an API key) before it expires and re-register
   the SNAP tunnel identity with the new token.
@@ -252,7 +252,7 @@ TODO Snap
 - Flaky builds: cahce maven artifacts.
   [#328](https://github.com/scionproto-contrib/jpan/pull/328)
 - SNAP: code cleanup. A handshake response with an invalid assigned address now fails the
-  handshake with `SnapHandshakeException` instead of `ScionRuntimeException`; SNAP HTTP clients
+  handshake with an `IOException` instead of `ScionRuntimeException`; SNAP HTTP clients
   share one connection pool.
   [#329](https://github.com/scionproto-contrib/jpan/pull/329)
 - SNAP: split `SnapTunnel` into the handshake (`NoiseHandshake`), sessions (`SnapSession`) and
@@ -261,6 +261,8 @@ TODO Snap
 - SNAP: all tunnels (channels) of a `ScionService` share one client identity, like the Rust
   client. Before, every channel generated and registered its own key pair.
   [#331](https://github.com/scionproto-contrib/jpan/pull/331)
+- SNAP: cleanup. SNAP failures are reported with standard exceptions only.
+  [#332](https://github.com/scionproto-contrib/jpan/pull/332)
 
 ## [0.8.2] - 2026-11-17
 

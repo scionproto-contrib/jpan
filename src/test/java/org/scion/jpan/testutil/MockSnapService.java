@@ -37,7 +37,6 @@ import org.bouncycastle.crypto.params.AEADParameters;
 import org.bouncycastle.crypto.params.KeyParameter;
 import org.bouncycastle.crypto.params.X25519PrivateKeyParameters;
 import org.bouncycastle.crypto.params.X25519PublicKeyParameters;
-import org.scion.jpan.internal.snap.SnapTunnel;
 import org.scion.jpan.internal.snap.XChaCha20Poly1305;
 import org.scion.jpan.proto.snap.ControlService;
 import org.slf4j.Logger;
@@ -45,7 +44,7 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Mock SNAP service providing both the WireGuard-based UDP dataplane and the HTTP control API used
- * by {@link SnapTunnel} and {@link org.scion.jpan.internal.snap.SnapControlClient}.
+ * by {@code SnapTunnel} and {@link org.scion.jpan.internal.snap.SnapControlClient}.
  */
 public class MockSnapService implements AutoCloseable {
 
@@ -239,7 +238,7 @@ public class MockSnapService implements AutoCloseable {
 
   /**
    * Makes {@code GetSnapDataPlaneAddress} advertise this mock's own control URL as the {@code
-   * snap_tun_control_address}, so a client's {@link SnapTunnel} builds a tun-control {@code
+   * snap_tun_control_address}, so a client's {@code SnapTunnel} builds a tun-control {@code
    * SnapControlClient} and calls {@code registerSnapTunIdentity()} against this same mock during
    * its handshake. Must be called before the client resolves the dataplane address.
    */

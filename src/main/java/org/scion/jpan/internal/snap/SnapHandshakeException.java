@@ -19,8 +19,10 @@ import java.io.IOException;
 /**
  * Thrown when the SNAP tunnel handshake (including the preceding identity registration) could not
  * be completed, e.g. because no handshake response arrived within the retransmission period.
+ *
+ * <p>Internal: applications only see an {@link IOException}.
  */
-public class SnapHandshakeException extends IOException {
+final class SnapHandshakeException extends IOException {
 
   private final boolean permanent;
 
@@ -33,7 +35,7 @@ public class SnapHandshakeException extends IOException {
    * @return {@code true} if retrying is not expected to help, e.g. because the handshake response
    *     could not be authenticated (wrong key) or the underlay socket has the wrong address family.
    */
-  public boolean isPermanent() {
+  boolean isPermanent() {
     return permanent;
   }
 }

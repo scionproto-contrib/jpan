@@ -52,8 +52,9 @@ class SnapTunnelWhiteboxTest {
 
   /** No HTTP control client needed for the handshake in any of these tests. */
   private SnapTunnel newSession() {
-    return new SnapTunnel(
-        null, mockSnapService.getDataplaneAddress(), mockSnapService.getStaticPublicKey(), null);
+    return SnapTunnel.builder(
+            mockSnapService.getDataplaneAddress(), mockSnapService.getStaticPublicKey())
+        .build();
   }
 
   // -------------------------------------------------------------------------
@@ -106,8 +107,8 @@ class SnapTunnelWhiteboxTest {
     // No network I/O happens before the "established" check, so this doesn't even need the mock
     // to be reachable.
     SnapTunnel session =
-        new SnapTunnel(
-            null, new InetSocketAddress(InetAddress.getLoopbackAddress(), 1), new byte[32], null);
+        SnapTunnel.builder(new InetSocketAddress(InetAddress.getLoopbackAddress(), 1), new byte[32])
+            .build();
 
     assertNull(session.decrypt(new byte[32]));
   }

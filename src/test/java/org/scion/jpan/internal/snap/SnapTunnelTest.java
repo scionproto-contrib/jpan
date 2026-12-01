@@ -681,8 +681,8 @@ class SnapTunnelTest {
       // Initial handshake plus the timer's re-handshake with retransmissions.
       int inits = mockSnapService.getHandshakeInitCount();
       assertTrue(inits >= 3, "expected retransmissions, got " + inits);
-      SnapTunnelClosedException ex =
-          assertThrows(SnapTunnelClosedException.class, () -> session.sendPacket(new byte[] {1}));
+      ClosedChannelException ex =
+          assertThrows(ClosedChannelException.class, () -> session.sendPacket(new byte[] {1}));
       assertFalse(((SnapHandshakeException) ex.getCause()).isPermanent());
 
       int keepalives = mockSnapService.getKeepaliveCount();
@@ -701,7 +701,7 @@ class SnapTunnelTest {
     session.close();
     ClosedChannelException ex =
         assertThrows(ClosedChannelException.class, () -> session.sendPacket(new byte[] {1}));
-    assertFalse(ex instanceof SnapTunnelClosedException);
+    assertNull(ex.getCause());
   }
 
   @Test
@@ -718,11 +718,10 @@ class SnapTunnelTest {
     // Even though the server would answer now, the tunnel stays closed and fails immediately.
     mockSnapService.dropHandshakeInits(0);
     int initCount = mockSnapService.getHandshakeInitCount();
-    SnapTunnelClosedException ex =
-        assertThrows(SnapTunnelClosedException.class, () -> session.sendPacket(new byte[] {1}));
+    ClosedChannelException ex =
+        assertThrows(ClosedChannelException.class, () -> session.sendPacket(new byte[] {1}));
     assertSame(cause, ex.getCause());
-    assertThrows(
-        SnapTunnelClosedException.class, () -> session.receivePacket(ByteBuffer.allocate(8)));
+    assertThrows(ClosedChannelException.class, () -> session.receivePacket(ByteBuffer.allocate(8)));
     assertEquals(initCount, mockSnapService.getHandshakeInitCount());
   }
 
@@ -924,14 +923,14 @@ class SnapTunnelTest {
       // Stays closed: no further re-handshake, send and receive keep failing.
       mockSnapService.setAssignedTunnelAddress(MockSnapService.TUNNEL_ASSIGNED_ADDRESS);
       expireSession(now);
-      SnapTunnelClosedException ex =
-          assertThrows(SnapTunnelClosedException.class, () -> session.sendPacket(new byte[] {5}));
+      ClosedChannelException ex =
+          assertThrows(ClosedChannelException.class, () -> session.sendPacket(new byte[] {5}));
       assertSame(cause, ex.getCause());
-      assertTrue(ex.getMessage().contains(newAddress.toString()), ex.getMessage());
+      assertTrue(ex.getCause().getMessage().contains(newAddress.toString()), ex.toString());
       ByteBuffer buffer = ByteBuffer.allocate(1024);
-      assertThrows(SnapTunnelClosedException.class, () -> session.receivePacket(buffer));
+      assertThrows(ClosedChannelException.class, () -> session.receivePacket(buffer));
       session.configureBlocking(true);
-      assertThrows(SnapTunnelClosedException.class, () -> session.receivePacket(buffer));
+      assertThrows(ClosedChannelException.class, () -> session.receivePacket(buffer));
       assertEquals(2, mockSnapService.getHandshakeInitCount());
     } finally {
       session.close();
@@ -960,7 +959,8 @@ class SnapTunnelTest {
 
       ExecutionException ex =
           assertThrows(ExecutionException.class, () -> future.get(5, TimeUnit.SECONDS));
-      assertInstanceOf(SnapTunnelClosedException.class, ex.getCause());
+      assertInstanceOf(ClosedChannelException.class, ex.getCause());
+      assertInstanceOf(SnapHandshakeException.class, ex.getCause().getCause());
     } finally {
       pool.shutdownNow();
       session.close();
@@ -990,15 +990,16 @@ class SnapTunnelTest {
       // Only the timer can trigger the renewal here; the receive is already blocked.
       ExecutionException ex =
           assertThrows(ExecutionException.class, () -> future.get(5, TimeUnit.SECONDS));
-      assertInstanceOf(SnapTunnelClosedException.class, ex.getCause());
-      assertTrue(ex.getCause().getMessage().contains(newAddress.toString()));
+      assertInstanceOf(ClosedChannelException.class, ex.getCause());
+      assertInstanceOf(SnapHandshakeException.class, ex.getCause().getCause());
+      assertTrue(ex.getCause().getCause().getMessage().contains(newAddress.toString()));
       assertTrue(session.isClosed());
       assertEquals(2, mockSnapService.getHandshakeInitCount());
       assertEquals(MockSnapService.TUNNEL_ASSIGNED_ADDRESS, session.localTunnelAddress());
 
-      assertThrows(SnapTunnelClosedException.class, () -> session.sendPacket(new byte[] {1}));
+      assertThrows(ClosedChannelException.class, () -> session.sendPacket(new byte[] {1}));
       ByteBuffer buffer2 = ByteBuffer.allocate(1024);
-      assertThrows(SnapTunnelClosedException.class, () -> session.receivePacket(buffer2));
+      assertThrows(ClosedChannelException.class, () -> session.receivePacket(buffer2));
     } finally {
       pool.shutdownNow();
       session.close();

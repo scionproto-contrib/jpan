@@ -46,7 +46,7 @@ import org.slf4j.LoggerFactory;
  * must open a new channel. This mirrors the Rust {@code snap-tun} client, where receiving then
  * fails with {@code ReceiveQueueClosed} and sending with {@code ConnectionReset}.
  */
-public class SnapTunnel {
+final class SnapTunnel {
 
   private static final Logger log = LoggerFactory.getLogger(SnapTunnel.class);
 
@@ -155,22 +155,9 @@ public class SnapTunnel {
   private volatile boolean blocking;
 
   /**
-   * @param underlay The real channel to carry SNAP/WireGuard traffic; if null, a fresh one is
-   *     opened. Either way it is left unbound -- binding is always the caller's responsibility, so
-   *     a caller needing a specific port or the SCION dispatcher range can bind before this session
-   *     sends/receives.
-   * @param identity the client identity; it may be shared with other tunnels and is not closed by
-   *     this tunnel. {@code null} for an unregistered identity of this tunnel only.
+   * @param firstHop the address of the SNAP data plane
+   * @param peerStatic the static public key of the SNAP data plane
    */
-  SnapTunnel(
-      DatagramChannel underlay,
-      InetSocketAddress firstHop,
-      byte[] peerStatic,
-      SnapIdentity identity) {
-    this(builder(firstHop, peerStatic).underlay(underlay).identity(identity));
-  }
-
-  /** For testing: see {@link Builder}. */
   static Builder builder(InetSocketAddress firstHop, byte[] peerStatic) {
     return new Builder(firstHop, peerStatic);
   }
@@ -204,11 +191,11 @@ public class SnapTunnel {
    * null} immediately -- mirrors {@link DatagramChannel#configureBlocking}. The real underlay
    * channel always stays non-blocking at the OS/NIO level; "blocking" is emulated at this level.
    */
-  public void configureBlocking(boolean block) {
+  void configureBlocking(boolean block) {
     this.blocking = block;
   }
 
-  public boolean isBlocking() {
+  boolean isBlocking() {
     return blocking;
   }
 
@@ -217,7 +204,7 @@ public class SnapTunnel {
    * Callers loop on {@link #receivePacket} and retry after this returns, since a non-blocking
    * {@code receive()} returning {@code null} doesn't mean no data will ever arrive.
    */
-  public void awaitReadable(long timeoutMillis) throws IOException {
+  void awaitReadable(long timeoutMillis) throws IOException {
     try {
       // If close() runs concurrently, Selector.close() wakes this blocked select() immediately
       // (per its javadoc) rather than waiting out the timeout.
@@ -236,7 +223,7 @@ public class SnapTunnel {
    * directly -- use {@link #sendPacket}/{@link #receivePacket}, which handle encryption; this is
    * only a readiness signal.
    */
-  public DatagramChannel transportChannel() {
+  DatagramChannel transportChannel() {
     return underlay;
   }
 
@@ -244,7 +231,7 @@ public class SnapTunnel {
    * Releases the underlay socket, its selectors and the keepalive timer. Safe to call twice.
    * Afterwards, {@link #ensureConnected()} throws {@link ClosedChannelException}.
    */
-  public void close() {
+  void close() {
     closedLatch.countDown();
     ScheduledExecutorService timer = keepaliveTimer;
     if (timer != null) {
@@ -270,7 +257,8 @@ public class SnapTunnel {
   /**
    * Closes the tunnel for good after its session could not be re-established. Like {@link
    * #close()}, this stops the keepalive timer and releases the underlay, so that a concurrently
-   * blocked {@link #receivePacket} terminates; later calls throw {@link SnapTunnelClosedException}.
+   * blocked {@link #receivePacket} terminates; later calls throw a {@link ClosedChannelException}
+   * whose cause is {@code cause}.
    */
   private void closeForGood(SnapHandshakeException cause) {
     closedCause = cause;
@@ -278,14 +266,22 @@ public class SnapTunnel {
   }
 
   /**
-   * @throws SnapTunnelClosedException if the tunnel has been closed for good.
-   * @throws ClosedChannelException if the tunnel has been closed with {@link #close()}.
+   * @throws ClosedChannelException if the tunnel has been closed; if it was closed for good, the
+   *     cause is the handshake failure that closed it.
    */
   private void ensureOpen() throws ClosedChannelException {
     if (isClosed()) {
-      SnapHandshakeException cause = closedCause;
-      throw cause != null ? new SnapTunnelClosedException(cause) : new ClosedChannelException();
+      throw closedException();
     }
+  }
+
+  private ClosedChannelException closedException() {
+    ClosedChannelException e = new ClosedChannelException();
+    SnapHandshakeException cause = closedCause;
+    if (cause != null) {
+      e.initCause(cause);
+    }
+    return e;
   }
 
   /** Registers the identity if necessary. Called under the instance lock. */
@@ -312,13 +308,13 @@ public class SnapTunnel {
    * <ul>
    *   <li>{@link #close()} was called, or
    *   <li>the tunnel was closed for good because its session could not be re-established (see
-   *       {@link #ensureConnected()}); they then fail with {@link SnapTunnelClosedException}. This
-   *       includes a re-handshake that yields a different assigned address: peers that know the
-   *       previous address would keep replying to it, so the application must open a new channel
-   *       (which performs a fresh initial handshake).
+   *       {@link #ensureConnected()}); the cause of the {@link ClosedChannelException} is then the
+   *       handshake failure. This includes a re-handshake that yields a different assigned address:
+   *       peers that know the previous address would keep replying to it, so the application must
+   *       open a new channel (which performs a fresh initial handshake).
    * </ul>
    */
-  public boolean isClosed() {
+  boolean isClosed() {
     return closedLatch.getCount() == 0;
   }
 
@@ -332,24 +328,22 @@ public class SnapTunnel {
    * semantics follow the Rust SNAP client:
    *
    * <ul>
-   *   <li>Initial connect: a failure throws {@link SnapHandshakeException}; the tunnel stays usable
-   *       and the next call starts a new handshake.
-   *   <li>Re-handshake: a failure throws {@link SnapHandshakeException} and the next call (or
-   *       keepalive tick) tries again, until the failures have lasted for {@code
-   *       REHANDSHAKE_BUDGET_MILLIS} (600 s) or a failure is permanent. Then the tunnel is closed
-   *       for good (like {@link #close()}) and every subsequent call throws {@link
-   *       SnapTunnelClosedException}.
+   *   <li>Initial connect: a failure throws an {@link IOException}; the tunnel stays usable and the
+   *       next call starts a new handshake.
+   *   <li>Re-handshake: a failure throws an {@link IOException} and the next call (or keepalive
+   *       tick) tries again, until the failures have lasted for {@code REHANDSHAKE_BUDGET_MILLIS}
+   *       (600 s) or a failure is permanent. Then the tunnel is closed for good (like {@link
+   *       #close()}) and every subsequent call throws a {@link ClosedChannelException} whose cause
+   *       is the failure.
    *   <li>A re-handshake that yields a different assigned address than the current session is a
    *       permanent failure (like the Rust client's {@code StopReason::AddressChanged}): the new
    *       session is not installed and the tunnel is closed for good.
    * </ul>
    *
-   * @throws SnapHandshakeException if the handshake or identity registration failed.
-   * @throws SnapTunnelClosedException if the tunnel has been closed for good.
-   * @throws IOException on other I/O errors, e.g. {@link ClosedChannelException} if the tunnel has
-   *     been closed.
+   * @throws ClosedChannelException if the tunnel has been closed.
+   * @throws IOException if the handshake or identity registration failed, or on other I/O errors.
    */
-  public synchronized void ensureConnected() throws IOException {
+  synchronized void ensureConnected() throws IOException {
     ensureOpen();
     SnapSession session = sessions.current;
     if (session != null) {
@@ -627,7 +621,8 @@ public class SnapTunnel {
    * @return the decrypted SCION packet, or null if the datagram was not a valid data packet.
    */
   private byte[] processIncoming(byte[] wg) {
-    if (WireGuardPacket.packetType(wg) == WireGuardPacket.TYPE_HANDSHAKE_RESPONSE) {
+    int type = WireGuardPacket.packetType(wg);
+    if (type == WireGuardPacket.TYPE_HANDSHAKE_RESPONSE) {
       WireGuardPacket.HandshakeResponse response = WireGuardPacket.parseHandshakeResponse(wg);
       synchronized (stateLock) {
         if (response != null
@@ -643,7 +638,7 @@ public class SnapTunnel {
       handshakeSelector.wakeup();
       return null;
     }
-    if (WireGuardPacket.packetType(wg) == WireGuardPacket.TYPE_COOKIE_REPLY) {
+    if (type == WireGuardPacket.TYPE_COOKIE_REPLY) {
       WireGuardPacket.CookieReply reply = WireGuardPacket.parseCookieReply(wg);
       synchronized (stateLock) {
         if (reply != null && handshakePending && reply.receiverIndex == handshakeIndex) {
@@ -803,12 +798,12 @@ public class SnapTunnel {
     return null;
   }
 
-  public InetSocketAddress localTunnelAddress() {
+  InetSocketAddress localTunnelAddress() {
     SnapSession session = sessions.current;
     return session == null ? null : session.localTunnelAddress;
   }
 
-  public synchronized int sendPacket(byte[] scionPacket) throws IOException {
+  synchronized int sendPacket(byte[] scionPacket) throws IOException {
     ensureConnected();
     byte[] wg = encrypt(scionPacket);
     log.debug(
@@ -832,14 +827,13 @@ public class SnapTunnel {
   // state they mutate, but this method must not hold that lock for its whole (potentially
   // indefinite, in blocking mode) duration, or a blocked receive would starve a concurrent
   // sendPacket() call -- a plain DatagramChannel allows one concurrent reader and one writer.
-  public InetSocketAddress receivePacket(ByteBuffer buffer) throws IOException {
+  InetSocketAddress receivePacket(ByteBuffer buffer) throws IOException {
     ensureConnected();
     try {
       return receiveConnected(buffer);
     } catch (ClosedChannelException e) {
       // The tunnel may have been closed for good while this call was blocked.
-      SnapHandshakeException cause = closedCause;
-      throw cause != null ? new SnapTunnelClosedException(cause) : e;
+      throw closedCause != null ? closedException() : e;
     }
   }
 
@@ -949,8 +943,8 @@ public class SnapTunnel {
   }
 
   /**
-   * For testing: creates a tunnel with a replaceable clock and shortened timings, so that tests
-   * don't have to wait for the defaults. The defaults are those of the public constructor.
+   * Creates tunnels. Tests can replace the clock and shorten the timings, so that they don't have
+   * to wait for the defaults.
    */
   static final class Builder {
     private final InetSocketAddress firstHop;
@@ -968,13 +962,20 @@ public class SnapTunnel {
       this.peerStatic = peerStatic;
     }
 
-    /** See {@link SnapTunnel#SnapTunnel}; default: a fresh channel. */
+    /**
+     * The real channel to carry SNAP/WireGuard traffic. Default: a fresh IPv4 channel. Either way
+     * it is left unbound -- binding is always the caller's responsibility, so a caller needing a
+     * specific port or the SCION dispatcher range can bind before the tunnel sends/receives.
+     */
     Builder underlay(DatagramChannel underlay) {
       this.underlay = underlay;
       return this;
     }
 
-    /** Default: an unregistered identity of this tunnel only. */
+    /**
+     * The client identity; it may be shared with other tunnels and is not closed by the tunnel.
+     * Default: an unregistered identity of this tunnel only.
+     */
     Builder identity(SnapIdentity identity) {
       this.identity = identity;
       return this;

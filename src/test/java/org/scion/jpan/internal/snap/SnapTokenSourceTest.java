@@ -89,13 +89,13 @@ class SnapTokenSourceTest {
       SnapTokenSource source = SnapTokenSource.fromApiKey(KEY, aa.getBaseUrl(), initial);
       try {
         SnapControlClient client = new SnapControlClient(snap.getControlUrl(), source);
-        assertNotNull(client.getDataPlaneAddress(true));
+        assertNotNull(client.getDataPlaneAddress());
         assertEquals(initial, snap.getControlRequestTokens().get(0));
 
         // Wait until the initial token has expired
         long expiry = SnapTokenSource.parseJwtExpiryMillis(initial);
         assertTrue(waitFor(() -> System.currentTimeMillis() > expiry + 200, 5000));
-        assertNotNull(client.getDataPlaneAddress(true));
+        assertNotNull(client.getDataPlaneAddress());
         String used = snap.getControlRequestTokens().get(1);
         assertNotEquals(initial, used);
         assertTrue(aa.getIssuedTokenCount() >= 2);
