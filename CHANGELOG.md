@@ -255,6 +255,9 @@ TODO Snap
   handshake with `SnapHandshakeException` instead of `ScionRuntimeException`; SNAP HTTP clients
   share one connection pool.
   [#329](https://github.com/scionproto-contrib/jpan/pull/329)
+- SNAP: split `SnapTunnel` into the handshake (`NoiseHandshake`), sessions (`SnapSession`) and
+  the client identity (`SnapIdentity`).
+  [#330](https://github.com/scionproto-contrib/jpan/pull/330)
 
 ## [0.8.2] - 2026-11-17
 

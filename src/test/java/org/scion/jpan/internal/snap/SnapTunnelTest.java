@@ -780,7 +780,7 @@ class SnapTunnelTest {
         assertThrows(SnapHandshakeException.class, () -> session.sendPacket(new byte[] {1}));
     assertInstanceOf(ScionRuntimeException.class, ex.getCause());
     assertEquals(
-        SnapTunnel.REGISTRATION_MAX_ATTEMPTS, mockSnapService.getRegisterIdentityCallCount());
+        SnapIdentity.REGISTRATION_MAX_ATTEMPTS, mockSnapService.getRegisterIdentityCallCount());
     assertEquals(0, mockSnapService.getHandshakeInitCount());
   }
 
