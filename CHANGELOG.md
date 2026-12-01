@@ -232,6 +232,8 @@ TODO Snap
 - SNAP: the keepalive timer now renews an expired session. Before, a receive-only channel kept
   sending keepalives with expired keys and stopped working after 180 seconds.
   [#321](https://github.com/scionproto-contrib/jpan/pull/321)
+- SNAP: reject replayed data packets (sliding replay window).
+  [#322](https://github.com/scionproto-contrib/jpan/pull/322)
 
 
 ## [0.8.2] - 2026-11-17

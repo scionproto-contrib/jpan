@@ -115,6 +115,46 @@ class SnapTunnelTest {
   }
 
   @Test
+  void decrypt_replayedDataPacket_isRejected() throws IOException {
+    SnapTunnel session = newSession();
+    session.sendPacket(new byte[] {1, 2, 3});
+    session.awaitReadable(2000);
+    assertNotNull(session.receivePacket(ByteBuffer.allocate(1024)));
+
+    byte[] captured = mockSnapService.getLastDataReply();
+    assertNotNull(captured);
+    // The packet was already delivered once by receivePacket() above.
+    assertNull(session.decrypt(captured), "replayed packet must be rejected");
+  }
+
+  @Test
+  void receivePacket_replayedDataPacket_isNotDeliveredAgain() throws IOException {
+    SnapTunnel session = newSession();
+    byte[] sent = {4, 5, 6};
+    session.sendPacket(sent);
+    session.awaitReadable(2000);
+    assertNotNull(session.receivePacket(ByteBuffer.allocate(1024)));
+
+    // An on-path attacker re-injects the captured packet from the dataplane address.
+    InetSocketAddress client =
+        new InetSocketAddress(
+            "127.0.0.1",
+            ((InetSocketAddress) session.transportChannel().getLocalAddress()).getPort());
+    mockSnapService.sendRawFromDataplane(mockSnapService.getLastDataReply(), client);
+    session.awaitReadable(2000);
+
+    // Non-blocking: the replayed packet is read and dropped, nothing else is pending.
+    assertNull(session.receivePacket(ByteBuffer.allocate(1024)));
+
+    // Fresh packets are still delivered.
+    session.sendPacket(sent);
+    session.awaitReadable(2000);
+    ByteBuffer received = ByteBuffer.allocate(1024);
+    assertNotNull(session.receivePacket(received));
+    assertEquals(sent.length, received.position());
+  }
+
+  @Test
   void receivePacket_relaysThroughPlainMirrorServer() throws IOException {
     // Unlike the default-echo test above, this proves the mock can be pointed at a *different*
     // plain (non-SNAP) UDP mirror via relayTo(): the mock decrypts what the client sent, forwards
@@ -522,5 +562,29 @@ class SnapTunnelTest {
     byte[] received = new byte[buffer.remaining()];
     buffer.get(received);
     assertArrayEquals(payload, received);
+  }
+
+  @Test
+  void rehandshake_previousSessionStillRejectsReplays() throws Exception {
+    SnapTunnel session = newSession();
+    session.ensureConnected();
+    // Two packets of the first session (counters 0 and 1).
+    byte[] oldPacket0 = mockSnapService.encryptForClient(new byte[] {1});
+    byte[] oldPacket1 = mockSnapService.encryptForClient(new byte[] {2});
+    assertNotNull(session.decrypt(oldPacket0));
+
+    session.requestRehandshake();
+    session.ensureConnected();
+    assertEquals(2, mockSnapService.getHandshakeCount());
+
+    // The previous session keeps its replay window.
+    assertNull(session.decrypt(oldPacket0), "replay of previous session must be rejected");
+    assertNotNull(session.decrypt(oldPacket1), "in-flight packet of previous session lost");
+    assertNull(session.decrypt(oldPacket1), "replay of previous session must be rejected");
+
+    // The new session has its own window: counter 0 is accepted once.
+    byte[] newPacket0 = mockSnapService.encryptForClient(new byte[] {3});
+    assertNotNull(session.decrypt(newPacket0));
+    assertNull(session.decrypt(newPacket0), "replay of current session must be rejected");
   }
 }
