@@ -132,8 +132,8 @@ public class MockSnapService implements AutoCloseable {
     (byte) 243
   };
 
-  // Assigned tunnel address returned to the client after the handshake.
-  private static final InetSocketAddress TUNNEL_ASSIGNED_ADDRESS;
+  // Default assigned tunnel address returned to the client after the handshake.
+  public static final InetSocketAddress TUNNEL_ASSIGNED_ADDRESS;
 
   static {
     try {
@@ -149,6 +149,7 @@ public class MockSnapService implements AutoCloseable {
   private final DatagramChannel dataplaneChannel;
   private final InetSocketAddress dataplaneAddress;
   private volatile boolean running;
+  private volatile InetSocketAddress assignedTunnelAddress = TUNNEL_ASSIGNED_ADDRESS;
   private Thread dataplaneThread;
   private SnapControlServer httpServer;
 
@@ -221,6 +222,14 @@ public class MockSnapService implements AutoCloseable {
    */
   public void relayTo(InetSocketAddress mirrorAddress) {
     this.remoteAddress = mirrorAddress;
+  }
+
+  /**
+   * Sets the tunnel address returned to the client in subsequent handshake responses (default:
+   * {@link #TUNNEL_ASSIGNED_ADDRESS}), e.g. to simulate an address change on re-handshake.
+   */
+  public void setAssignedTunnelAddress(InetSocketAddress address) {
+    this.assignedTunnelAddress = address;
   }
 
   /**
@@ -441,7 +450,7 @@ public class MockSnapService implements AutoCloseable {
       hash = b2sHash(hash, temp2); // H6
 
       // Encrypt the tunnel socket address assigned to this session.
-      byte[] sockAddrBytes = encodeSockAddr(TUNNEL_ASSIGNED_ADDRESS);
+      byte[] sockAddrBytes = encodeSockAddr(assignedTunnelAddress);
       byte[] encSockAddr = aeadSeal(encKey, 0, sockAddrBytes, hash); // 36 bytes
 
       // Build response: type(4) + serverIdx(4) + receiverIdx(4) + e_r_pub(32) + encSockAddr(36)

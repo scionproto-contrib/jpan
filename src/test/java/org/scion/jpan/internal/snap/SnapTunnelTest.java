@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.StandardProtocolFamily;
 import java.nio.ByteBuffer;
@@ -843,6 +844,146 @@ class SnapTunnelTest {
       byte[] received = new byte[buffer.remaining()];
       buffer.get(received);
       assertArrayEquals(sent, received);
+    } finally {
+      pool.shutdownNow();
+      session.close();
+    }
+  }
+
+  private static void assertEchoRoundTrip(SnapTunnel session, byte[] sent) throws IOException {
+    session.sendPacket(sent);
+    session.awaitReadable(2000);
+    ByteBuffer received = ByteBuffer.allocate(1024);
+    assertNotNull(session.receivePacket(received), "expected an echoed reply");
+    received.flip();
+    byte[] payload = new byte[received.remaining()];
+    received.get(payload);
+    assertArrayEquals(sent, payload);
+  }
+
+  private static InetSocketAddress otherTunnelAddress() throws IOException {
+    return new InetSocketAddress(InetAddress.getByAddress(new byte[] {10, 0, 0, 2}), 23456);
+  }
+
+  @Test
+  void rehandshake_sameAssignedAddress_keepsWorking() throws IOException {
+    AtomicLong now = new AtomicLong(1_000_000_000L);
+    SnapTunnel session = tunnel().nanoClock(now::get).build();
+    try {
+      assertEchoRoundTrip(session, new byte[] {1, 2, 3});
+      assertEquals(MockSnapService.TUNNEL_ASSIGNED_ADDRESS, session.localTunnelAddress());
+
+      expireSession(now);
+      assertEchoRoundTrip(session, new byte[] {4, 5, 6});
+      assertEquals(2, mockSnapService.getHandshakeCount());
+
+      assertFalse(session.isClosed());
+      assertEquals(MockSnapService.TUNNEL_ASSIGNED_ADDRESS, session.localTunnelAddress());
+    } finally {
+      session.close();
+    }
+  }
+
+  @Test
+  void rehandshake_differentAssignedAddress_closesTunnel() throws IOException {
+    AtomicLong now = new AtomicLong(1_000_000_000L);
+    SnapTunnel session = tunnel().nanoClock(now::get).build();
+    try {
+      assertEchoRoundTrip(session, new byte[] {1, 2, 3});
+
+      InetSocketAddress newAddress = otherTunnelAddress();
+      mockSnapService.setAssignedTunnelAddress(newAddress);
+      expireSession(now);
+
+      // Peers that know the old address would keep replying to it, so the tunnel must not
+      // silently adopt the new address but close for good (like the Rust client's AddressChanged).
+      // The call that detects it reports the permanent handshake failure.
+      SnapHandshakeException cause =
+          assertThrows(SnapHandshakeException.class, () -> session.sendPacket(new byte[] {4}));
+      assertTrue(cause.isPermanent());
+      assertTrue(cause.getMessage().contains(newAddress.toString()), cause.getMessage());
+      assertTrue(session.isClosed());
+      assertEquals(2, mockSnapService.getHandshakeCount());
+      assertEquals(MockSnapService.TUNNEL_ASSIGNED_ADDRESS, session.localTunnelAddress());
+
+      // Stays closed: no further re-handshake, send and receive keep failing.
+      mockSnapService.setAssignedTunnelAddress(MockSnapService.TUNNEL_ASSIGNED_ADDRESS);
+      expireSession(now);
+      SnapTunnelClosedException ex =
+          assertThrows(SnapTunnelClosedException.class, () -> session.sendPacket(new byte[] {5}));
+      assertSame(cause, ex.getCause());
+      assertTrue(ex.getMessage().contains(newAddress.toString()), ex.getMessage());
+      ByteBuffer buffer = ByteBuffer.allocate(1024);
+      assertThrows(SnapTunnelClosedException.class, () -> session.receivePacket(buffer));
+      session.configureBlocking(true);
+      assertThrows(SnapTunnelClosedException.class, () -> session.receivePacket(buffer));
+      assertEquals(2, mockSnapService.getHandshakeInitCount());
+    } finally {
+      session.close();
+    }
+  }
+
+  @Test
+  void receivePacket_blockingMode_addressChangeUnblocksImmediately() throws Exception {
+    // A re-handshake in another thread that detects an address change must terminate a receive
+    // that is blocked meanwhile.
+    AtomicLong now = new AtomicLong(1_000_000_000L);
+    SnapTunnel session = tunnel().nanoClock(now::get).build();
+    session.configureBlocking(true);
+    session.ensureConnected();
+
+    ExecutorService pool = Executors.newSingleThreadExecutor();
+    try {
+      ByteBuffer buffer = ByteBuffer.allocate(1024);
+      Future<InetSocketAddress> future = pool.submit(() -> session.receivePacket(buffer));
+      Thread.sleep(100); // let the background thread actually enter the blocking wait
+
+      mockSnapService.setAssignedTunnelAddress(otherTunnelAddress());
+      expireSession(now);
+      assertThrows(SnapHandshakeException.class, session::ensureConnected);
+      assertTrue(session.isClosed());
+
+      ExecutionException ex =
+          assertThrows(ExecutionException.class, () -> future.get(5, TimeUnit.SECONDS));
+      assertInstanceOf(SnapTunnelClosedException.class, ex.getCause());
+    } finally {
+      pool.shutdownNow();
+      session.close();
+    }
+  }
+
+  @Test
+  void keepalive_renewalWithDifferentAddress_closesTunnel() throws Exception {
+    // The keepalive timer renews an expired session. If that re-handshake (on the timer thread)
+    // detects an address change, a receive blocked in another thread must wake up and throw, and
+    // the application's next send must fail as well.
+    AtomicLong now = new AtomicLong(1_000_000_000L);
+    SnapTunnel session = tunnel().nanoClock(now::get).keepaliveInterval(50).build();
+    session.configureBlocking(true);
+    session.ensureConnected();
+
+    ExecutorService pool = Executors.newSingleThreadExecutor();
+    try {
+      ByteBuffer buffer = ByteBuffer.allocate(1024);
+      Future<InetSocketAddress> future = pool.submit(() -> session.receivePacket(buffer));
+      Thread.sleep(100); // let it actually enter the blocking wait
+
+      InetSocketAddress newAddress = otherTunnelAddress();
+      mockSnapService.setAssignedTunnelAddress(newAddress);
+      expireSession(now);
+
+      // Only the timer can trigger the renewal here; the receive is already blocked.
+      ExecutionException ex =
+          assertThrows(ExecutionException.class, () -> future.get(5, TimeUnit.SECONDS));
+      assertInstanceOf(SnapTunnelClosedException.class, ex.getCause());
+      assertTrue(ex.getCause().getMessage().contains(newAddress.toString()));
+      assertTrue(session.isClosed());
+      assertEquals(2, mockSnapService.getHandshakeInitCount());
+      assertEquals(MockSnapService.TUNNEL_ASSIGNED_ADDRESS, session.localTunnelAddress());
+
+      assertThrows(SnapTunnelClosedException.class, () -> session.sendPacket(new byte[] {1}));
+      ByteBuffer buffer2 = ByteBuffer.allocate(1024);
+      assertThrows(SnapTunnelClosedException.class, () -> session.receivePacket(buffer2));
     } finally {
       pool.shutdownNow();
       session.close();

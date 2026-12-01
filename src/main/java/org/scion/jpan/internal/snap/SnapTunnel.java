@@ -48,7 +48,14 @@ import org.scion.jpan.ScionRuntimeException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/** SNAP tunnel session using the SNAP-specific WireGuard handshake from ana-gotatun. */
+/**
+ * SNAP tunnel session using the SNAP-specific WireGuard handshake from ana-gotatun.
+ *
+ * <p>Once closed (see {@link #isClosed()}), the tunnel stays closed: {@link #sendPacket} and {@link
+ * #receivePacket} fail with a {@link java.nio.channels.ClosedChannelException}, and the application
+ * must open a new channel. This mirrors the Rust {@code snap-tun} client, where receiving then
+ * fails with {@code ReceiveQueueClosed} and sending with {@code ConnectionReset}.
+ */
 public class SnapTunnel {
 
   private static final Logger log = LoggerFactory.getLogger(SnapTunnel.class);
@@ -442,8 +449,20 @@ public class SnapTunnel {
     }
   }
 
-  /** Whether the tunnel has been closed, either explicitly or for good. */
-  boolean isClosed() {
+  /**
+   * Returns whether this tunnel is closed, i.e. {@link #sendPacket} and {@link #receivePacket} fail
+   * with a {@link ClosedChannelException}. This happens when:
+   *
+   * <ul>
+   *   <li>{@link #close()} was called, or
+   *   <li>the tunnel was closed for good because its session could not be re-established (see
+   *       {@link #ensureConnected()}); they then fail with {@link SnapTunnelClosedException}. This
+   *       includes a re-handshake that yields a different assigned address: peers that know the
+   *       previous address would keep replying to it, so the application must open a new channel
+   *       (which performs a fresh initial handshake).
+   * </ul>
+   */
+  public boolean isClosed() {
     return closedLatch.getCount() == 0;
   }
 
@@ -464,6 +483,9 @@ public class SnapTunnel {
    *       REHANDSHAKE_BUDGET_MILLIS} (600 s) or a failure is permanent. Then the tunnel is closed
    *       for good (like {@link #close()}) and every subsequent call throws {@link
    *       SnapTunnelClosedException}.
+   *   <li>A re-handshake that yields a different assigned address than the current session is a
+   *       permanent failure (like the Rust client's {@code StopReason::AddressChanged}): the new
+   *       session is not installed and the tunnel is closed for good.
    * </ul>
    *
    * @throws SnapHandshakeException if the handshake or identity registration failed.
@@ -665,6 +687,21 @@ public class SnapTunnel {
 
       byte[] assignedSockAddr = aeadChaCha20Open(key, 0, responseSocketAddrCipher, hash, 20);
       InetSocketAddress localTunnelAddress = parseSnapSocketAddress(assignedSockAddr);
+      Session established = sessions.current;
+      if (established != null && !established.localTunnelAddress.equals(localTunnelAddress)) {
+        // Like the Rust client (StopReason::AddressChanged): peers that know the old address would
+        // keep replying to it, so silently adopting the new one would break them. The new session
+        // is not installed (localTunnelAddress() keeps reporting the old address), and
+        // ensureConnected() closes the tunnel for good because the failure is permanent.
+        throw new SnapHandshakeException(
+            "assigned address changed from "
+                + established.localTunnelAddress
+                + " to "
+                + localTunnelAddress
+                + " after re-handshake",
+            true,
+            null);
+      }
 
       byte[] temp1 = b2sHmac(chainingKey, new byte[0]);
       byte[] sendKey = b2sHmac(temp1, new byte[] {0x01});
