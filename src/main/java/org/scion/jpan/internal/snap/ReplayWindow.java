@@ -18,7 +18,7 @@ import java.util.Arrays;
 
 /**
  * Sliding-window replay filter for WireGuard data packet counters (RFC 6479 style), mirroring
- * {@code ReceivingKeyCounterValidator} in ana-gotatun's {@code noise/session.rs}.
+ * {@code ReceivingKeyCounterValidator} in gotatun's {@code noise/session.rs}.
  *
  * <p>Counters are treated as unsigned 64-bit values. A counter is rejected if it was already seen,
  * if it lies more than {@link #WINDOW_BITS} behind the highest counter seen so far, or if it is
