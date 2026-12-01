@@ -242,7 +242,7 @@ TODO Snap
   [#324](https://github.com/scionproto-contrib/jpan/pull/324)
 - SNAP: close the tunnel if a re-handshake assigns a different address; send/receive then fail
   with `SnapTunnelClosedException`.
-  [#TBD](https://github.com/scionproto-contrib/jpan/pull/TBD)
+  [#325](https://github.com/scionproto-contrib/jpan/pull/325)
 
 
 ## [0.8.2] - 2026-11-17
