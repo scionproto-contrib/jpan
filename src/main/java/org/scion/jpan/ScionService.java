@@ -322,7 +322,7 @@ public class ScionService {
     // Tokens obtained with the API key expire, they are renewed by the token source.
     // Explicitly configured tokens cannot be renewed.
     SnapTokenSource tokenSource =
-        isTokenFromApiKey ? new ApiKeySnapTokenSource(authKey, authService, apiToken) : null;
+        isTokenFromApiKey ? SnapTokenSource.fromApiKey(authKey, authService, apiToken) : null;
     try {
       builder.snapApiToken(apiToken);
       builder.snapTokenSource = tokenSource;
