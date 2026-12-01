@@ -687,11 +687,53 @@ class SnapTunnelTest {
 
     expireSession(now);
     mockSnapService.dropHandshakeInits(Integer.MAX_VALUE);
-    assertThrows(SnapHandshakeException.class, () -> session.sendPacket(new byte[] {1}));
+    assertThrows(SnapHandshakeException.class, session::ensureConnected);
 
     mockSnapService.dropHandshakeInits(0);
-    assertEquals(1, session.sendPacket(new byte[] {1}));
+    session.ensureConnected();
     assertEquals(2, mockSnapService.getHandshakeCount());
+    assertEquals(1, session.sendPacket(new byte[] {1}));
+  }
+
+  @Test
+  void sendPacket_sessionDueForRekey_doesNotWaitAndRenewsInBackground() throws IOException {
+    // Like WireGuard, sending continues with the current session while it is renewed.
+    AtomicLong now = new AtomicLong(1_000_000_000L);
+    SnapTunnel session = fastTunnel().rekeyAttemptTime(5_000).nanoClock(now::get).build();
+    try {
+      session.ensureConnected();
+      expireSession(now);
+      mockSnapService.dropHandshakeInits(Integer.MAX_VALUE); // the renewal cannot complete yet
+
+      long startNanos = System.nanoTime();
+      assertEquals(1, session.sendPacket(new byte[] {1}));
+      long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000;
+      assertTrue(elapsedMs < 1000, "sendPacket() waited for the renewal: " + elapsedMs + "ms");
+
+      waitFor(() -> mockSnapService.getHandshakeInitCount() >= 2, 2000, "background renewal");
+      mockSnapService.dropHandshakeInits(0);
+      waitFor(() -> mockSnapService.getHandshakeCount() >= 2, 2000, "renewed session");
+      session.ensureConnected(); // barrier: the renewal holds the tunnel lock until it is done
+      assertEquals(1, session.sendPacket(new byte[] {2}));
+    } finally {
+      session.close();
+    }
+  }
+
+  @Test
+  void sendPacket_sessionPastRejectAfter_handshakesBeforeSending() throws IOException {
+    // The data plane rejects a session that is this old, so sending must wait for a new one.
+    AtomicLong now = new AtomicLong(1_000_000_000L);
+    SnapTunnel session = tunnel().nanoClock(now::get).build();
+    try {
+      session.ensureConnected();
+      now.addAndGet(SnapTunnel.REJECT_AFTER_NANOS);
+
+      assertEquals(1, session.sendPacket(new byte[] {1}));
+      assertEquals(2, mockSnapService.getHandshakeCount());
+    } finally {
+      session.close();
+    }
   }
 
   @Test
@@ -757,7 +799,7 @@ class SnapTunnelTest {
     expireSession(now);
     mockSnapService.dropHandshakeInits(Integer.MAX_VALUE);
     SnapHandshakeException cause =
-        assertThrows(SnapHandshakeException.class, () -> session.sendPacket(new byte[] {1}));
+        assertThrows(SnapHandshakeException.class, session::ensureConnected);
 
     // Even though the server would answer now, the tunnel stays closed and fails immediately.
     mockSnapService.dropHandshakeInits(0);
@@ -932,8 +974,9 @@ class SnapTunnelTest {
       assertEquals(MockSnapService.TUNNEL_ASSIGNED_ADDRESS, session.localTunnelAddress());
 
       expireSession(now);
-      assertEchoRoundTrip(session, new byte[] {4, 5, 6});
+      session.ensureConnected();
       assertEquals(2, mockSnapService.getHandshakeCount());
+      assertEchoRoundTrip(session, new byte[] {4, 5, 6});
 
       assertFalse(session.isClosed());
       assertEquals(MockSnapService.TUNNEL_ASSIGNED_ADDRESS, session.localTunnelAddress());
@@ -957,7 +1000,7 @@ class SnapTunnelTest {
       // silently adopt the new address but close for good (like the Rust client's AddressChanged).
       // The call that detects it reports the permanent handshake failure.
       SnapHandshakeException cause =
-          assertThrows(SnapHandshakeException.class, () -> session.sendPacket(new byte[] {4}));
+          assertThrows(SnapHandshakeException.class, session::ensureConnected);
       assertTrue(cause.isPermanent());
       assertTrue(cause.getMessage().contains(newAddress.toString()), cause.getMessage());
       assertTrue(session.isClosed());

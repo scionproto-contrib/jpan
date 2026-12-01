@@ -32,6 +32,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongSupplier;
 import org.bouncycastle.crypto.InvalidCipherTextException;
 import org.scion.jpan.ScionRuntimeException;
@@ -66,7 +67,7 @@ final class SnapTunnel {
    * After a re-handshake, the previous session is still accepted for decryption until it is this
    * old -- like WireGuard's REJECT_AFTER_TIME -- so that packets in flight are not lost.
    */
-  private static final long REJECT_AFTER_NANOS = TimeUnit.SECONDS.toNanos(180);
+  static final long REJECT_AFTER_NANOS = TimeUnit.SECONDS.toNanos(180);
 
   /** Max number of decrypted packets buffered while a handshake reads from the underlay. */
   private static final int MAX_QUEUED_PACKETS = 256;
@@ -118,6 +119,8 @@ final class SnapTunnel {
   private final long keepaliveIntervalNanos;
   private volatile long lastSendNanos;
   private volatile ScheduledExecutorService keepaliveTimer;
+  // Whether a background renewal (see requestRenewal()) is scheduled or running.
+  private final AtomicBoolean renewalScheduled = new AtomicBoolean();
   // Counted down by close(), which also happens when the tunnel is closed for good (see
   // closedCause). Afterwards, the keepalive timer stops and ensureConnected() throws. A
   // registration backoff waits on it, so that close() ends the backoff at once.
@@ -325,9 +328,63 @@ final class SnapTunnel {
   }
 
   /**
-   * Performs the (re-)handshake if there is no session yet or if the current one is due for rekey.
-   * The current session stays usable for receiving (and the previous one for packets in flight)
-   * until the new one is established; packets arriving meanwhile are not lost.
+   * Makes sure that there is a session for sending and receiving. Unlike {@link
+   * #ensureConnected()}, this blocks only if there is no usable session: before the first
+   * handshake, or if the current session is so old that the data plane rejects it ({@code
+   * REJECT_AFTER_NANOS}) because its renewal has failed for too long. A session that is merely due
+   * for rekey ({@code REKEY_AFTER_NANOS}) stays in use while it is renewed in the background, like
+   * in WireGuard, so that sending does not stall for a handshake round trip.
+   *
+   * @throws ClosedChannelException if the tunnel has been closed.
+   * @throws IOException if a (blocking) handshake failed.
+   */
+  void ensureUsableSession() throws IOException {
+    ensureOpen();
+    SnapSession session = sessions.current;
+    if (session != null) {
+      long ageNanos = nanoClock.getAsLong() - session.establishedAtNanos;
+      if (ageNanos < REJECT_AFTER_NANOS) {
+        if (ageNanos >= REKEY_AFTER_NANOS) {
+          requestRenewal();
+        }
+        return;
+      }
+    }
+    ensureConnected();
+  }
+
+  /**
+   * Renews the session on the keepalive thread, unless a renewal is already scheduled or running.
+   * Failures are logged; the next request (or keepalive tick) tries again, until the tunnel is
+   * closed for good (see {@link #ensureConnected()}).
+   */
+  private void requestRenewal() {
+    ScheduledExecutorService timer = keepaliveTimer;
+    if (timer == null || !renewalScheduled.compareAndSet(false, true)) {
+      return;
+    }
+    try {
+      timer.execute(
+          () -> {
+            try {
+              ensureConnected();
+            } catch (IOException | RuntimeException e) {
+              if (!isClosed()) {
+                log.warn("SNAP session renewal failed: {}", e.toString());
+              }
+            } finally {
+              renewalScheduled.set(false);
+            }
+          });
+    } catch (RejectedExecutionException e) {
+      renewalScheduled.set(false); // close() shut the timer down concurrently
+    }
+  }
+
+  /**
+   * Performs the (re-)handshake if there is no session yet or if the current one is due for rekey,
+   * and waits for it. The current session stays usable for receiving (and the previous one for
+   * packets in flight) until the new one is established; packets arriving meanwhile are not lost.
    *
    * <p>A handshake retransmits a fresh handshake initiation every {@code REKEY_TIMEOUT_MILLIS} (5
    * s) until a response arrives or {@code REKEY_ATTEMPT_TIME_MILLIS} (90 s) have elapsed. Failure
@@ -745,7 +802,7 @@ final class SnapTunnel {
       return intervalNanos;
     }
     if (nanoClock.getAsLong() - session.establishedAtNanos >= REKEY_AFTER_NANOS) {
-      // Only sendPacket() and the start of receivePacket() call ensureConnected(). A receive-only
+      // Only sendPacket() and the start of receivePacket() request a renewal. A receive-only
       // application, e.g. one blocked in receivePacket(), never does, so without this the session
       // would expire and the keepalives would be sent with keys the data plane rejects. The
       // handshake init counts as outgoing traffic, so no keepalive is needed afterwards.
@@ -808,8 +865,10 @@ final class SnapTunnel {
     return session == null ? null : session.localTunnelAddress;
   }
 
-  synchronized int sendPacket(byte[] scionPacket) throws IOException {
-    ensureConnected();
+  // Not `synchronized`: a renewal holds the instance lock for a whole handshake, while sending
+  // continues with the current session. SnapSession.encrypt() and the underlay are thread-safe.
+  int sendPacket(byte[] scionPacket) throws IOException {
+    ensureUsableSession();
     byte[] wg = encrypt(scionPacket);
     log.debug(
         "SNAP sendPacket: {} SCION bytes -> {} WireGuard bytes to {} from local={}",
@@ -828,12 +887,11 @@ final class SnapTunnel {
     return sent > 0 ? scionPacket.length : sent;
   }
 
-  // Deliberately not `synchronized`: ensureConnected()/decrypt() below already synchronize for the
-  // state they mutate, but this method must not hold that lock for its whole (potentially
-  // indefinite, in blocking mode) duration, or a blocked receive would starve a concurrent
-  // sendPacket() call -- a plain DatagramChannel allows one concurrent reader and one writer.
+  // Deliberately not `synchronized`: this method must not hold the instance lock for its whole
+  // (potentially indefinite, in blocking mode) duration, or a blocked receive would starve a
+  // renewal -- a plain DatagramChannel allows one concurrent reader and one writer.
   InetSocketAddress receivePacket(ByteBuffer buffer) throws IOException {
-    ensureConnected();
+    ensureUsableSession();
     try {
       return receiveConnected(buffer);
     } catch (ClosedChannelException e) {

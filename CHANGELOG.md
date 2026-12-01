@@ -265,6 +265,10 @@ TODO Snap
   [#332](https://github.com/scionproto-contrib/jpan/pull/332)
 - SNAP: receiving no longer allocates a 64 KB buffer per packet.
   [#333](https://github.com/scionproto-contrib/jpan/pull/333)
+- SNAP: sending and receiving no longer wait for a session renewal. Like WireGuard, the current
+  session stays in use while it is renewed in the background; only the first handshake (or a
+  session that the data plane would reject) blocks.
+  [#334](https://github.com/scionproto-contrib/jpan/pull/334)
 
 ## [0.8.2] - 2026-11-17
 

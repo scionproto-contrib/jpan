@@ -117,10 +117,10 @@ public final class SnapUnderlay {
    * Ensures the handshake has completed and returns the SNAP-assigned source address.
    *
    * @throws IOException if the handshake failed or the tunnel has been closed, see {@link
-   *     SnapTunnel#ensureConnected()}.
+   *     SnapTunnel#ensureUsableSession()}.
    */
   public InetSocketAddress ensureConnectedSourceAddress() throws IOException {
-    tunnel.ensureConnected();
+    tunnel.ensureUsableSession();
     return tunnel.localTunnelAddress();
   }
 
