@@ -159,13 +159,15 @@ public class SnapTunnel {
    *     opened. Either way it is left unbound -- binding is always the caller's responsibility, so
    *     a caller needing a specific port or the SCION dispatcher range can bind before this session
    *     sends/receives.
+   * @param identity the client identity; it may be shared with other tunnels and is not closed by
+   *     this tunnel. {@code null} for an unregistered identity of this tunnel only.
    */
-  public SnapTunnel(
+  SnapTunnel(
       DatagramChannel underlay,
       InetSocketAddress firstHop,
       byte[] peerStatic,
-      SnapControlClient snapControlClient) {
-    this(builder(firstHop, peerStatic).underlay(underlay).controlClient(snapControlClient));
+      SnapIdentity identity) {
+    this(builder(firstHop, peerStatic).underlay(underlay).identity(identity));
   }
 
   /** For testing: see {@link Builder}. */
@@ -181,7 +183,7 @@ public class SnapTunnel {
     this.rekeyTimeoutMillis = builder.rekeyTimeoutMillis;
     this.rekeyAttemptTimeMillis = builder.rekeyAttemptTimeMillis;
     this.rehandshakeBudgetMillis = builder.rehandshakeBudgetMillis;
-    this.identity = new SnapIdentity(builder.controlClient, builder.registrationMinDelayMillis);
+    this.identity = builder.identity != null ? builder.identity : new SnapIdentity(null);
     try {
       this.underlay =
           builder.underlay != null
@@ -244,7 +246,6 @@ public class SnapTunnel {
    */
   public void close() {
     closedLatch.countDown();
-    identity.close();
     ScheduledExecutorService timer = keepaliveTimer;
     if (timer != null) {
       timer.shutdownNow();
@@ -955,13 +956,12 @@ public class SnapTunnel {
     private final InetSocketAddress firstHop;
     private final byte[] peerStatic;
     private DatagramChannel underlay;
-    private SnapControlClient controlClient;
+    private SnapIdentity identity;
     private LongSupplier nanoClock = System::nanoTime;
     private long keepaliveIntervalMillis = DEFAULT_KEEPALIVE_INTERVAL_MILLIS;
     private long rekeyTimeoutMillis = REKEY_TIMEOUT_MILLIS;
     private long rekeyAttemptTimeMillis = REKEY_ATTEMPT_TIME_MILLIS;
     private long rehandshakeBudgetMillis = REHANDSHAKE_BUDGET_MILLIS;
-    private long registrationMinDelayMillis = SnapIdentity.REGISTRATION_MIN_DELAY_MILLIS;
 
     private Builder(InetSocketAddress firstHop, byte[] peerStatic) {
       this.firstHop = firstHop;
@@ -974,9 +974,9 @@ public class SnapTunnel {
       return this;
     }
 
-    /** Default: none, i.e. no identity registration. */
-    Builder controlClient(SnapControlClient controlClient) {
-      this.controlClient = controlClient;
+    /** Default: an unregistered identity of this tunnel only. */
+    Builder identity(SnapIdentity identity) {
+      this.identity = identity;
       return this;
     }
 
@@ -1009,11 +1009,6 @@ public class SnapTunnel {
 
     Builder rehandshakeBudget(long millis) {
       this.rehandshakeBudgetMillis = millis;
-      return this;
-    }
-
-    Builder registrationMinDelay(long millis) {
-      this.registrationMinDelayMillis = millis;
       return this;
     }
 
