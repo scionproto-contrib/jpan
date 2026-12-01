@@ -46,10 +46,6 @@ public class SnapDataplaneDetails {
     return snapStaticX25519;
   }
 
-  public String getSnapAuthToken() {
-    return snapTokenSource.getToken();
-  }
-
   public SnapTokenSource getSnapTokenSource() {
     return snapTokenSource;
   }
