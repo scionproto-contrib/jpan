@@ -67,7 +67,7 @@ public class PathServiceRpc {
           new Request.Builder()
               .url(baseUrl + "/" + Config.getNApiSegmentServiceName())
               .addHeader("Content-type", "application/proto");
-      String apiAuthToken = localAS.getSnapAuthToken();
+      String apiAuthToken = localAS.getSnapTokenSource().getToken();
       if (apiAuthToken != null && !apiAuthToken.isEmpty()) {
         if (baseUrl.startsWith("https://")) {
           requestBuilder.addHeader("Authorization", "Bearer " + apiAuthToken);

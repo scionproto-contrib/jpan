@@ -128,10 +128,6 @@ public class LocalAS {
     return portRange;
   }
 
-  public String getSnapAuthToken() {
-    return snapTokenSource.getToken();
-  }
-
   public SnapTokenSource getSnapTokenSource() {
     return snapTokenSource;
   }
