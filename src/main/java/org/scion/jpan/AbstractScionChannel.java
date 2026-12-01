@@ -305,13 +305,8 @@ abstract class AbstractScionChannel<C extends AbstractScionChannel<?>> implement
   public void close() throws IOException {
     synchronized (stateLock) {
       isConnected = false;
-      // Usually snapUnderlay's real transport channel *is* `channel`,
-      // in which case snapUnderlay.close() below already closes it -- disconnecting/closing it
-      // again afterward would operate on an already-closed channel. Only skip that when they are
-      // actually the same object; a caller-supplied SnapUnderlay wrapping an unrelated session
-      // (e.g. in tests) still needs `channel` closed separately.
-      boolean snapOwnsChannel = snapUnderlay != null && snapUnderlay.transportChannel() == channel;
       if (snapUnderlay != null) {
+        // The SNAP tunnel owns `channel` (see constructor) and closes it.
         snapUnderlay.close();
       }
       if (natMapping != null) {
@@ -324,7 +319,7 @@ abstract class AbstractScionChannel<C extends AbstractScionChannel<?>> implement
         pathSelectorForConnectPath.close();
         pathSelectorForConnectPath = null;
       }
-      if (!snapOwnsChannel) {
+      if (snapUnderlay == null) {
         channel.disconnect();
         channel.close();
       }

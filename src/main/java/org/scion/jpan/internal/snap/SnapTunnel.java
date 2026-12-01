@@ -16,7 +16,6 @@ package org.scion.jpan.internal.snap;
 
 import java.io.IOException;
 import java.net.Inet6Address;
-import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.StandardProtocolFamily;
 import java.nio.ByteBuffer;
@@ -419,9 +418,8 @@ public class SnapTunnel {
     if (presharedKey != null) {
       return;
     }
-    byte[] pskShare = snapControlClient != null ? registerIdentityWithRetries() : null;
-    presharedKey = pskShare == null ? new byte[32] : pskShare;
-    log.debug("Registered identity, PSK share null={}", pskShare == null);
+    presharedKey = snapControlClient != null ? registerIdentityWithRetries() : new byte[32];
+    log.debug("Registered identity");
   }
 
   /**
@@ -440,8 +438,7 @@ public class SnapTunnel {
       return;
     }
     try {
-      byte[] pskShare = snapControlClient.registerSnapTunIdentity(localStaticPublic, null);
-      presharedKey = pskShare == null ? new byte[32] : pskShare;
+      presharedKey = snapControlClient.registerSnapTunIdentity(localStaticPublic);
       log.debug("Re-registered identity after token renewal");
     } catch (RuntimeException e) {
       log.warn("Re-registering identity after token renewal failed: {}", e.toString());
@@ -453,7 +450,7 @@ public class SnapTunnel {
     long delayMillis = registrationMinDelayMillis;
     for (int attempt = 1; ; attempt++) {
       try {
-        return snapControlClient.registerSnapTunIdentity(localStaticPublic, null);
+        return snapControlClient.registerSnapTunIdentity(localStaticPublic);
       } catch (ScionRuntimeException e) {
         if (attempt >= REGISTRATION_MAX_ATTEMPTS) {
           throw new SnapHandshakeException(
@@ -725,7 +722,13 @@ public class SnapTunnel {
       hash = b2sHash(hash, temp2);
 
       byte[] assignedSockAddr = aeadChaCha20Open(key, 0, responseSocketAddrCipher, hash, 20);
-      InetSocketAddress localTunnelAddress = parseSnapSocketAddress(assignedSockAddr);
+      InetSocketAddress localTunnelAddress;
+      try {
+        localTunnelAddress = WireGuardPacket.parseSocketAddress(assignedSockAddr);
+      } catch (IllegalArgumentException e) {
+        // Authenticated, but not a valid address: retrying is not expected to help.
+        throw new SnapHandshakeException("invalid assigned SNAP address", true, e);
+      }
       Session established = sessions.current;
       if (established != null && !established.localTunnelAddress.equals(localTunnelAddress)) {
         // Like the Rust client (StopReason::AddressChanged): peers that know the old address would
@@ -1025,7 +1028,7 @@ public class SnapTunnel {
     return intervalNanos;
   }
 
-  public synchronized byte[] encrypt(byte[] scionPacket) {
+  synchronized byte[] encrypt(byte[] scionPacket) {
     Session session = sessions.current;
     if (session == null) {
       throw new IllegalStateException("SNAP tunnel not connected");
@@ -1041,7 +1044,7 @@ public class SnapTunnel {
 
   // Not `synchronized`: it is called by receivePacket() while another thread may hold the instance
   // lock for a whole handshake. It only reads the (immutable, volatile) session references.
-  public byte[] decrypt(byte[] wireguardPacket) {
+  byte[] decrypt(byte[] wireguardPacket) {
     Sessions both = sessions;
     Session cur = both.current;
     Session prev = both.previous;
@@ -1328,36 +1331,6 @@ public class SnapTunnel {
     return out;
   }
 
-  // Package-private (rather than private) so SnapTunnelWhiteboxTest can exercise its branches
-  // directly without needing to drive a full handshake for each one.
-  static InetSocketAddress parseSnapSocketAddress(byte[] encoded) {
-    if (encoded.length != 20) {
-      throw new IllegalArgumentException("SNAP socket address encoding must be 20 bytes");
-    }
-    ByteBuffer in = ByteBuffer.wrap(encoded).order(ByteOrder.BIG_ENDIAN);
-    int ipVersion = Byte.toUnsignedInt(in.get());
-    int reserved = Byte.toUnsignedInt(in.get());
-    if (reserved != 0) {
-      throw new ScionRuntimeException("SNAP socket address reserved byte is non-zero: " + reserved);
-    }
-    int port = Short.toUnsignedInt(in.getShort());
-    byte[] ipBytes = new byte[16];
-    in.get(ipBytes);
-    try {
-      if (ipVersion == 0x04) {
-        return new InetSocketAddress(
-            InetAddress.getByAddress(Arrays.copyOfRange(ipBytes, 12, 16)), port);
-      }
-      if (ipVersion == 0x06) {
-        return new InetSocketAddress(InetAddress.getByAddress(ipBytes), port);
-      }
-      throw new ScionRuntimeException("unsupported SNAP socket address IP version: " + ipVersion);
-    } catch (java.net.UnknownHostException e) {
-      throw new ScionRuntimeException("invalid SNAP socket address", e);
-    }
-  }
-
-  /** Keys and indices of one established WireGuard session. */
   /**
    * The current session, used for sending and receiving, and the previous one (the session before
    * the last re-handshake), used only for receiving packets that were in flight.
@@ -1373,6 +1346,7 @@ public class SnapTunnel {
     }
   }
 
+  /** Keys and indices of one established WireGuard session. */
   private static final class Session {
     final int localIndex;
     final int peerIndex;

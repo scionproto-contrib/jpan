@@ -21,6 +21,7 @@ import okhttp3.RequestBody;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
 import org.scion.jpan.ScionRuntimeException;
+import org.scion.jpan.internal.util.HttpEndpoint;
 import org.scion.jpan.proto.snap.aa.AuthServiceOuterClass;
 
 public class AAClient {
@@ -36,10 +37,7 @@ public class AAClient {
   }
 
   public static Result fetch(String apiKey, String serverUrl) throws IOException {
-    String baseUrl =
-        serverUrl.startsWith("http://") || serverUrl.startsWith("https://")
-            ? serverUrl
-            : "https://" + serverUrl;
+    String baseUrl = HttpEndpoint.normalizeBaseUrl(serverUrl, "https");
     AuthServiceOuterClass.AuthenticateByKeyRequest request =
         AuthServiceOuterClass.AuthenticateByKeyRequest.newBuilder()
             .setApiKey(apiKey)
@@ -53,7 +51,11 @@ public class AAClient {
             .addHeader("Content-type", "application/proto")
             .post(body)
             .build();
-    OkHttpClient client = new OkHttpClient();
+    OkHttpClient client =
+        new OkHttpClient.Builder()
+            .connectionPool(SnapControlClient.CONNECTION_POOL)
+            .dispatcher(SnapControlClient.DISPATCHER)
+            .build();
     try (Response response = client.newCall(httpRequest).execute()) {
       ResponseBody responseBody = response.body();
       if (!response.isSuccessful() || responseBody == null) {

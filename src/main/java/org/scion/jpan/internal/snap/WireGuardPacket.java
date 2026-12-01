@@ -14,8 +14,12 @@
 
 package org.scion.jpan.internal.snap;
 
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.Arrays;
 
 final class WireGuardPacket {
   static final int TYPE_HANDSHAKE_INIT = 1;
@@ -105,6 +109,43 @@ final class WireGuardPacket {
     byte[] ciphertext = new byte[packet.length - 16];
     in.get(ciphertext);
     return new DataPacket(receiverIndex, counter, ciphertext);
+  }
+
+  /**
+   * Parses the SNAP socket address that a handshake response carries (encrypted) as the client's
+   * assigned tunnel address: ipVersion(1) + reserved(1) + port(2) + ip(16), big-endian. An IPv4
+   * address occupies the last 4 bytes of the ip field.
+   *
+   * @throws IllegalArgumentException if the encoding is invalid
+   */
+  static InetSocketAddress parseSocketAddress(byte[] encoded) {
+    if (encoded.length != 20) {
+      throw new IllegalArgumentException("SNAP socket address encoding must be 20 bytes");
+    }
+    ByteBuffer in = ByteBuffer.wrap(encoded).order(ByteOrder.BIG_ENDIAN);
+    int ipVersion = Byte.toUnsignedInt(in.get());
+    int reserved = Byte.toUnsignedInt(in.get());
+    if (reserved != 0) {
+      throw new IllegalArgumentException(
+          "SNAP socket address reserved byte is non-zero: " + reserved);
+    }
+    int port = Short.toUnsignedInt(in.getShort());
+    byte[] ipBytes = new byte[16];
+    in.get(ipBytes);
+    byte[] ip;
+    if (ipVersion == 0x04) {
+      ip = Arrays.copyOfRange(ipBytes, 12, 16);
+    } else if (ipVersion == 0x06) {
+      ip = ipBytes;
+    } else {
+      throw new IllegalArgumentException(
+          "unsupported SNAP socket address IP version: " + ipVersion);
+    }
+    try {
+      return new InetSocketAddress(InetAddress.getByAddress(ip), port);
+    } catch (UnknownHostException e) {
+      throw new IllegalStateException("cannot happen for a 4 or 16 byte address", e);
+    }
   }
 
   static final class HandshakeResponse {

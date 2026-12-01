@@ -88,7 +88,7 @@ class SnapTokenSourceTest {
       String initial = AAClient.fetchAll(KEY, aa.getBaseUrl()).snapToken;
       SnapTokenSource source = SnapTokenSource.fromApiKey(KEY, aa.getBaseUrl(), initial);
       try {
-        SnapControlClient client = SnapControlClient.create(snap.getControlUrl(), source);
+        SnapControlClient client = new SnapControlClient(snap.getControlUrl(), source);
         assertNotNull(client.getDataPlaneAddress(true));
         assertEquals(initial, snap.getControlRequestTokens().get(0));
 
