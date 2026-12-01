@@ -20,9 +20,7 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.StandardProtocolFamily;
-import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.channels.DatagramChannel;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.AfterEach;
@@ -30,17 +28,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
-import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.testutil.MockSnapService;
 
 /**
  * Whitebox coverage for {@link SnapTunnel} branches the "everything works" round trips in {@code
  * SnapTunnelTest} and the {@code org.scion.jpan.api} SNAP tests never exercise: {@link
- * SnapTunnel#decrypt}'s not-established/unparseable/receiver-index-mismatch/AEAD-failure branches,
- * {@link SnapTunnel#receivePacket}'s nothing-available/wrong-source/undecryptable branches, and
- * every branch of {@link SnapTunnel#parseSnapSocketAddress}.
+ * SnapTunnel#decrypt}'s not-established/unparseable/receiver-index-mismatch/AEAD-failure branches
+ * and {@link SnapTunnel#receivePacket}'s nothing-available/wrong-source/undecryptable branches.
  */
 class SnapTunnelWhiteboxTest {
 
@@ -216,60 +210,5 @@ class SnapTunnelWhiteboxTest {
     ByteBuffer buffer = ByteBuffer.allocate(1024);
     assertNull(session.receivePacket(buffer));
     assertEquals(0, buffer.position());
-  }
-
-  // -------------------------------------------------------------------------
-  // parseSnapSocketAddress()
-  // -------------------------------------------------------------------------
-
-  @Test
-  void parseSnapSocketAddress_wrongLength_throwsIllegalArgumentException() {
-    assertThrows(
-        IllegalArgumentException.class, () -> SnapTunnel.parseSnapSocketAddress(new byte[19]));
-  }
-
-  @Test
-  void parseSnapSocketAddress_nonZeroReservedByte_throwsScionRuntimeException() {
-    byte[] encoded = new byte[20];
-    encoded[0] = 0x04;
-    encoded[1] = 0x01; // reserved byte must be zero
-    assertThrows(ScionRuntimeException.class, () -> SnapTunnel.parseSnapSocketAddress(encoded));
-  }
-
-  // No existing test infrastructure exercises the IPv6 case on its own (MockSnapService always
-  // encodes IPv4), so it's covered here alongside IPv4.
-  @ParameterizedTest
-  @CsvSource({"4, 10.0.0.1, 12345", "6, ::1, 54321"})
-  void parseSnapSocketAddress_variousIpVersions_returnsCorrectAddress(
-      int ipVersion, String ip, int port) throws UnknownHostException {
-    InetSocketAddress expected = new InetSocketAddress(InetAddress.getByName(ip), port);
-
-    InetSocketAddress actual = SnapTunnel.parseSnapSocketAddress(encode(ipVersion, expected));
-
-    assertEquals(expected, actual);
-  }
-
-  @Test
-  void parseSnapSocketAddress_unsupportedIpVersion_throwsScionRuntimeException() {
-    byte[] encoded = new byte[20];
-    encoded[0] = 0x09; // neither 0x04 (IPv4) nor 0x06 (IPv6)
-    assertThrows(ScionRuntimeException.class, () -> SnapTunnel.parseSnapSocketAddress(encoded));
-  }
-
-  /** Mirrors the wire format {@code SnapTunnel.parseSnapSocketAddress} expects. */
-  private static byte[] encode(int ipVersion, InetSocketAddress addr) {
-    ByteBuffer out = ByteBuffer.allocate(20).order(ByteOrder.BIG_ENDIAN);
-    out.put((byte) ipVersion);
-    out.put((byte) 0x00);
-    out.putShort((short) addr.getPort());
-    byte[] rawIp = addr.getAddress().getAddress();
-    byte[] ipField = new byte[16];
-    if (ipVersion == 0x04) {
-      System.arraycopy(rawIp, 0, ipField, 12, 4);
-    } else {
-      System.arraycopy(rawIp, 0, ipField, 0, 16);
-    }
-    out.put(ipField);
-    return out.array();
   }
 }

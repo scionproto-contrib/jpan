@@ -17,12 +17,13 @@ package org.scion.jpan.internal.snap;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
-import java.util.Arrays;
 import java.util.List;
 import java.util.regex.Pattern;
 import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLSession;
+import okhttp3.ConnectionPool;
+import okhttp3.Dispatcher;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.RequestBody;
@@ -31,6 +32,7 @@ import okhttp3.ResponseBody;
 import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.internal.bootstrap.LocalAS;
 import org.scion.jpan.internal.util.Config;
+import org.scion.jpan.internal.util.HttpEndpoint;
 import org.scion.jpan.proto.snap.ControlService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -46,6 +48,13 @@ public class SnapControlClient {
   private static final HostnameVerifier DEFAULT_VERIFIER =
       HttpsURLConnection.getDefaultHostnameVerifier();
   private static final Pattern IPV4_LITERAL = Pattern.compile("^\\d{1,3}(\\.\\d{1,3}){3}$");
+
+  // Shared by all SNAP HTTP clients (one per SNAP tunnel, plus AAClient): the connection pool and
+  // the dispatcher hold the threads and idle connections, so they should not be created per
+  // client. The clients themselves are built per use, so that they use the trust store that is
+  // configured at that time.
+  static final ConnectionPool CONNECTION_POOL = new ConnectionPool();
+  static final Dispatcher DISPATCHER = new Dispatcher();
 
   private final OkHttpClient httpClient;
   private final String baseUrl;
@@ -67,23 +76,22 @@ public class SnapControlClient {
     return new SnapControlClient(address, localAS.getSnapTokenSource());
   }
 
-  public SnapControlClient(String endpoint, String authToken) {
-    this(endpoint, SnapTokenSource.ofStatic(authToken));
-  }
-
-  public static SnapControlClient create(String endpoint, SnapTokenSource tokenSource) {
-    return new SnapControlClient(endpoint, tokenSource);
-  }
-
-  // Private to avoid ambiguity with the String constructor when called with 'null'.
-  private SnapControlClient(String endpoint, SnapTokenSource tokenSource) {
+  /**
+   * @param endpoint the control endpoint; "https://" is assumed if it has no scheme
+   * @param tokenSource source of the SNAP auth token; {@code null} if there is none.
+   */
+  public SnapControlClient(String endpoint, SnapTokenSource tokenSource) {
+    this.tokenSource = tokenSource != null ? tokenSource : SnapTokenSource.ofStatic(null);
+    this.baseUrl = HttpEndpoint.normalizeBaseUrl(endpoint, "https");
     // If the snap address ia a hostname (not just a bare IP:port), we attempt
     // to check the hostname against a server certificate.
     // If that fails we issue a warning but still allow the connection.
-    this.tokenSource = tokenSource != null ? tokenSource : SnapTokenSource.ofStatic(null);
     this.httpClient =
-        new OkHttpClient.Builder().hostnameVerifier(SnapControlClient::verifyHostname).build();
-    this.baseUrl = normalizeBaseUrl(endpoint);
+        new OkHttpClient.Builder()
+            .connectionPool(CONNECTION_POOL)
+            .dispatcher(DISPATCHER)
+            .hostnameVerifier(SnapControlClient::verifyHostname)
+            .build();
   }
 
   // Package-private (rather than private) so SnapControlClientWhiteboxTest can exercise these
@@ -130,13 +138,14 @@ public class SnapControlClient {
     }
   }
 
-  public byte[] registerSnapTunIdentity(byte[] initiatorStaticX25519, byte[] pskShareOrNull) {
+  /**
+   * Registers the initiator's static key. The client does not contribute a PSK share (all zeros).
+   *
+   * @return the server's 32-byte PSK share; all zeros if the server does not use a PSK.
+   */
+  public byte[] registerSnapTunIdentity(byte[] initiatorStaticX25519) {
     if (initiatorStaticX25519 == null || initiatorStaticX25519.length != 32) {
       throw new IllegalArgumentException("initiator static key must be 32 bytes");
-    }
-    byte[] psk = pskShareOrNull == null ? new byte[32] : pskShareOrNull;
-    if (psk.length != 32) {
-      throw new IllegalArgumentException("psk must be 32 bytes");
     }
     try {
       byte[] responseBytes =
@@ -145,7 +154,7 @@ public class SnapControlClient {
               ControlService.RegisterSnapTunIdentityRequest.newBuilder()
                   .setInitiatorStaticX25519(
                       com.google.protobuf.ByteString.copyFrom(initiatorStaticX25519))
-                  .setPskShare(com.google.protobuf.ByteString.copyFrom(psk))
+                  .setPskShare(com.google.protobuf.ByteString.copyFrom(new byte[32]))
                   .build()
                   .toByteArray());
       ControlService.RegisterSnapTunIdentityResponse parsed =
@@ -156,7 +165,7 @@ public class SnapControlClient {
       if (serverPsk.length != 32) {
         throw new IOException("server psk must be 32 bytes");
       }
-      return Arrays.equals(serverPsk, new byte[32]) ? null : serverPsk;
+      return serverPsk;
     } catch (IOException e) {
       throw new ScionRuntimeException("SNAP RegisterSnapTunIdentity failed", e);
     }
@@ -195,20 +204,6 @@ public class SnapControlClient {
     String host = hostPort.substring(0, split);
     int port = Integer.parseInt(hostPort.substring(split + 1));
     return new InetSocketAddress(host, port);
-  }
-
-  static String normalizeBaseUrl(String endpoint) {
-    if (endpoint == null || endpoint.isEmpty()) {
-      throw new IllegalArgumentException("endpoint must not be empty");
-    }
-    String normalized =
-        endpoint.startsWith("http://") || endpoint.startsWith("https://")
-            ? endpoint
-            : "https://" + endpoint;
-    while (normalized.endsWith("/")) {
-      normalized = normalized.substring(0, normalized.length() - 1);
-    }
-    return normalized;
   }
 
   public SnapTokenSource getTokenSource() {

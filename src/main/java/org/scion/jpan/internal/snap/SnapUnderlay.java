@@ -73,15 +73,10 @@ public final class SnapUnderlay {
     SnapControlClient snapControlClient =
         (snapTunControlEndpoint == null || snapTunControlEndpoint.isEmpty())
             ? null
-            : SnapControlClient.create(snapTunControlEndpoint, dp.getSnapTokenSource());
+            : new SnapControlClient(snapTunControlEndpoint, dp.getSnapTokenSource());
 
     return SnapUnderlay.create(
         channel, dp.getAddress(), Arrays.copyOf(dp.getSnapStaticX25519(), 32), snapControlClient);
-  }
-
-  /** Wraps an already-built tunnel, e.g. one pointed at a mock SNAP server for tests. */
-  public static SnapUnderlay wrap(SnapTunnel tunnel) {
-    return tunnel == null ? null : new SnapUnderlay(tunnel);
   }
 
   /** Builds a SNAP tunnel from already-resolved SNAP dataplane configuration. */

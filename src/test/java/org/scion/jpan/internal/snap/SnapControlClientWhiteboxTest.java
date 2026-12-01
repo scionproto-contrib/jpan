@@ -32,7 +32,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.scion.jpan.Constants;
 import org.scion.jpan.ScionRuntimeException;
@@ -63,26 +62,6 @@ class SnapControlClientWhiteboxTest {
     if (trustStoreFile != null) {
       trustStoreFile.delete();
     }
-  }
-
-  // -------------------------------------------------------------------------
-  // normalizeBaseUrl()
-  // -------------------------------------------------------------------------
-
-  @ParameterizedTest
-  @NullAndEmptySource
-  void normalizeBaseUrl_invalidInput_throwsIllegalArgumentException(String input) {
-    assertThrows(IllegalArgumentException.class, () -> SnapControlClient.normalizeBaseUrl(input));
-  }
-
-  @ParameterizedTest
-  @CsvSource({
-    "127.0.0.1:8080, https://127.0.0.1:8080", // bare host:port defaults to https
-    "http://127.0.0.1:8080, http://127.0.0.1:8080", // explicit scheme kept as-is
-    "https://127.0.0.1:8080///, https://127.0.0.1:8080" // trailing slashes stripped
-  })
-  void normalizeBaseUrl_variousInputs_normalizedCorrectly(String input, String expected) {
-    assertEquals(expected, SnapControlClient.normalizeBaseUrl(input));
   }
 
   // -------------------------------------------------------------------------
@@ -205,30 +184,21 @@ class SnapControlClientWhiteboxTest {
   @Test
   void registerSnapTunIdentity_nullKey_throwsIllegalArgumentException() {
     SnapControlClient client = new SnapControlClient("http://127.0.0.1:1", null);
-    assertThrows(IllegalArgumentException.class, () -> client.registerSnapTunIdentity(null, null));
+    assertThrows(IllegalArgumentException.class, () -> client.registerSnapTunIdentity(null));
   }
 
   @Test
   void registerSnapTunIdentity_wrongKeyLength_throwsIllegalArgumentException() {
     SnapControlClient client = new SnapControlClient("http://127.0.0.1:1", null);
     assertThrows(
-        IllegalArgumentException.class, () -> client.registerSnapTunIdentity(new byte[16], null));
-  }
-
-  @Test
-  void registerSnapTunIdentity_wrongPskLength_throwsIllegalArgumentException() {
-    SnapControlClient client = new SnapControlClient("http://127.0.0.1:1", null);
-    assertThrows(
-        IllegalArgumentException.class,
-        () -> client.registerSnapTunIdentity(new byte[32], new byte[10]));
+        IllegalArgumentException.class, () -> client.registerSnapTunIdentity(new byte[16]));
   }
 
   @Test
   void registerSnapTunIdentity_unreachableServer_throws() throws Exception {
     SnapControlClient client = new SnapControlClient("http://127.0.0.1:" + findDeadPort(), null);
 
-    assertThrows(
-        ScionRuntimeException.class, () -> client.registerSnapTunIdentity(new byte[32], null));
+    assertThrows(ScionRuntimeException.class, () -> client.registerSnapTunIdentity(new byte[32]));
   }
 
   @Test
@@ -248,7 +218,7 @@ class SnapControlClientWhiteboxTest {
     SnapControlClient client =
         new SnapControlClient("http://" + server.getHostName() + ":" + server.getPort(), null);
 
-    byte[] returnedPsk = client.registerSnapTunIdentity(new byte[32], null);
+    byte[] returnedPsk = client.registerSnapTunIdentity(new byte[32]);
 
     assertArrayEquals(serverPsk, returnedPsk);
   }
@@ -266,8 +236,7 @@ class SnapControlClientWhiteboxTest {
     SnapControlClient client =
         new SnapControlClient("http://" + server.getHostName() + ":" + server.getPort(), null);
 
-    assertThrows(
-        ScionRuntimeException.class, () -> client.registerSnapTunIdentity(new byte[32], null));
+    assertThrows(ScionRuntimeException.class, () -> client.registerSnapTunIdentity(new byte[32]));
   }
 
   // -------------------------------------------------------------------------
@@ -283,7 +252,9 @@ class SnapControlClientWhiteboxTest {
     server.start();
 
     SnapControlClient client =
-        new SnapControlClient("http://" + server.getHostName() + ":" + server.getPort(), token);
+        new SnapControlClient(
+            "http://" + server.getHostName() + ":" + server.getPort(),
+            SnapTokenSource.ofStatic(token));
     client.getDataPlaneAddress(true);
 
     RecordedRequest recorded = server.takeRequest(2, TimeUnit.SECONDS);

@@ -251,6 +251,10 @@ TODO Snap
   [#327](https://github.com/scionproto-contrib/jpan/pull/327)
 - Flaky builds: cahce maven artifacts.
   [#328](https://github.com/scionproto-contrib/jpan/pull/328)
+- SNAP: code cleanup. A handshake response with an invalid assigned address now fails the
+  handshake with `SnapHandshakeException` instead of `ScionRuntimeException`; SNAP HTTP clients
+  share one connection pool.
+  [#329](https://github.com/scionproto-contrib/jpan/pull/329)
 
 ## [0.8.2] - 2026-11-17
 
