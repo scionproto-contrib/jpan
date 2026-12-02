@@ -103,7 +103,7 @@ abstract class AbstractScionChannel<C extends AbstractScionChannel<?>> implement
 
   static Underlay createUdpUnderlay(ScionService service, DatagramChannel channel) {
     try {
-      return new UdpUnderlay(service, channel);
+      return new UdpUnderlay(service == null ? null : service.getLocalAS(), channel);
     } catch (IOException e) {
       throw new ScionRuntimeException(e);
     }
