@@ -39,46 +39,29 @@ public class LocalAsFromPathService {
    * @param trcStore TRC store
    */
   public static LocalAS create(String pathService, SnapTokenSource tokenSource, TrcStore trcStore) {
-    if (tokenSource == null) {
-      tokenSource = SnapTokenSource.ofStatic(null);
-    }
     List<LocalAS.ServiceNode> snList = getServiceNodeList(pathService);
-    Underlays.ListUnderlaysResponse u = query(snList, pathService, tokenSource.getToken());
-    List<LocalAS.SnapControlNode> snapControlNodeList = getSnapControlNodes(u);
+    String token = tokenSource == null ? null : tokenSource.getToken();
+    Underlays.ListUnderlaysResponse u = query(snList, pathService, token);
 
-    if (Config.isUnderlaySnapAllowed()) {
-      // Note that the SNAP AS may be different from the expected local AS of a local ISP.
-      List<Long> snapIsdAses = getLocalIsdAsFromSnap(u);
-      if (!snapIsdAses.isEmpty()) {
-        List<LocalAS.BorderRouter> brList =
-            u.hasUdp() ? getBorderRouterList(u) : Collections.emptyList();
-        return new LocalAS(
-            snapIsdAses,
-            false,
-            1200,
-            LocalAS.DispatcherPortRange.createAll(),
-            snList,
-            Collections.emptyList(),
-            brList,
-            snapControlNodeList,
-            tokenSource,
-            trcStore);
-      }
+    // Note that the SNAP AS may be different from the expected local AS of a local ISP.
+    List<Long> isdAs =
+        Config.isUnderlaySnapAllowed() ? getLocalIsdAsFromSnap(u) : Collections.emptyList();
+    if (isdAs.isEmpty()) {
       if (Config.getUnderlayMode() == Config.UnderlayMode.SNAP) {
         LOG.warn("SNAP underlay preferred but endhost API advertised no usable SNAP entry");
       }
+      if (!u.hasUdp() || u.getUdp().getRoutersList().isEmpty()) {
+        throw new ScionRuntimeException(
+            "No usable underlay: endhost API returned no UDP routers and no usable SNAP entry");
+      }
+      isdAs =
+          u.getUdp().getRoutersList().stream()
+              .map(Underlays.Router::getIsdAs)
+              .distinct()
+              .collect(Collectors.toList());
     }
-
-    if (!u.hasUdp() || u.getUdp().getRoutersList().isEmpty()) {
-      throw new ScionRuntimeException(
-          "No usable underlay: endhost API returned no UDP routers and no usable SNAP entry");
-    }
-    List<Long> isdAs =
-        u.getUdp().getRoutersList().stream()
-            .map(Underlays.Router::getIsdAs)
-            .distinct()
-            .collect(Collectors.toList());
-    List<LocalAS.BorderRouter> brList = getBorderRouterList(u);
+    List<LocalAS.BorderRouter> brList =
+        u.hasUdp() ? getBorderRouterList(u) : Collections.emptyList();
     return new LocalAS(
         isdAs,
         false, // TODO?
@@ -87,7 +70,7 @@ public class LocalAsFromPathService {
         snList,
         Collections.emptyList(),
         brList,
-        snapControlNodeList,
+        getSnapControlNodes(u),
         tokenSource,
         trcStore);
   }
@@ -125,8 +108,7 @@ public class LocalAsFromPathService {
           "ListUnderlays snap node: address={} isd_ases={}",
           snap.getAddress(),
           snap.getIsdAsesList());
-      snaps.add(
-          new LocalAS.SnapControlNode(snap.getAddress(), new ArrayList<>(snap.getIsdAsesList())));
+      snaps.add(new LocalAS.SnapControlNode(snap.getAddress()));
     }
     if (snaps.isEmpty()) {
       LOG.debug("ListUnderlays snap field present but snap list is empty");

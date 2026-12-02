@@ -1,130 +1,82 @@
 # SNAP architecture overview
 
-SNAP tunnels SCION traffic through Anapaya's managed network. Reaching it involves up to four
-distinct HTTP-over-protobuf services plus the SNAP dataplane itself. This doc maps out what each
-one does, who talks to it in JPAN, and how they fit together. For the client-side channel/session
-internals *after* the dataplane connection exists (the `SnapUnderlay`/`SnapTunnel`
-machinery), see `SnapChannelAbstraction.md`.
+SNAP tunnels SCION traffic through an encrypted UDP tunnel to a SNAP data plane. This document
+describes the services involved and how JPAN bootstraps. The client-side tunnel is described in
+`SnapChannelAbstraction.md`.
 
-## Services involved
+## Services
 
-**1. Authentication Service (AA)** -- exchanges a long-lived API key for a short-lived SNAP token
-(and optionally a discovery URL scoped to the caller).
-- RPC: `anapaya.aa.v1.AuthService/AuthenticateByKey`
-- Config: `org.scion.snap.auth.service` / `SCION_SNAP_AUTH_SERVICE` (URL),
-  `org.scion.snap.auth.key` / `SCION_SNAP_AUTH_KEY` (API key)
-- JPAN: `AAClient`
-- Optional: only used when an API key is configured; otherwise a SNAP token can be supplied
-  directly via `org.scion.snap.authToken` / `SCION_SNAP_AUTH_TOKEN` (`--snap-token` in the demos).
+| Service | RPCs | JPAN | Configuration |
+|---|---|---|---|
+| Authentication service (AA) | `AuthenticateByKey`: API key → SNAP token and optional discovery URL | `AAClient`, `SnapTokenSource` | `SCION_SNAP_AUTH_SERVICE`, `SCION_SNAP_AUTH_KEY` |
+| Endhost API discovery | `GetEndhostApis`: list of endhost API addresses | `EndhostApiDiscoveryClient` | `SCION_SNAP_PS_DISCOVERY`, or the URL from the AA |
+| Endhost API (path service) | `ListUnderlays`: UDP border routers and SNAP control nodes; `ListSegments`: path segments | `LocalAsFromPathService`, `PathServiceRpc` | `SCION_BOOTSTRAP_PATH_SERVICE` (`;`-separated, tried in order) |
+| SNAP control | `GetSnapDataPlaneAddress`: data plane address, static key, snap-tun control address | `SnapControlClient` | `SCION_SNAP_CONTROL_PLANE`, or the first advertised SNAP control node |
+| snap-tun control | `RegisterSnapTunIdentity`: registers the client's public key, returns a PSK share | `SnapIdentity` | from `GetSnapDataPlaneAddress` |
+| SNAP data plane | UDP: Noise IK handshake (WireGuard-like), then encrypted SCION packets | `SnapTunnel` | from `GetSnapDataPlaneAddress` |
 
-**2. Endhost API Discovery Service** -- a directory of directories: given a discovery URL, returns
-a prioritized list of Endhost API addresses to try.
-- RPC: `endhost.discovery.v1.EndhostApiDiscoveryService/GetEndhostApis`
-- Config: no dedicated property of its own -- invoked with either the URL the AA response
-  returned, or the explicit `org.scion.snap.psDiscovery` / `SCION_SNAP_PS_DISCOVERY`
-  (`--discovery` in the demos)
-- JPAN: `EndhostApiDiscoveryClient`
-- Optional: skipped entirely if a concrete Endhost API address (or list) is already configured via
-  `org.scion.bootstrap.pathService`.
+Each variable has a matching Java property, see `Constants`. The underlay mode
+(`SCION_UNDERLAY_MODE`: `udp`, `snap` or `auto`) decides whether SNAP is used.
 
-**3. Endhost API (path service)** -- the actual per-AS bootstrap/control-plane API. Two RPCs
-matter here:
-- `UnderlayService/ListUnderlays` -- returns the local AS's native UDP border routers and/or its
-  SNAP node(s) (each: address + reachable ISD/AS list).
-- `SegmentsService/ListSegments` -- returns SCION path segments; used for every path lookup,
-  whether SNAP is involved or not.
-- Config: `org.scion.bootstrap.pathService` / `SCION_BOOTSTRAP_PATH_SERVICE`, a `;`-joined
-  candidate list tried in order until one responds.
-- JPAN: `LocalAsFromPathService` (`ListUnderlays`, once at bootstrap), `PathServiceRpc`/
-  `PathBuilder` (`ListSegments`, per path lookup).
-- Auth: every call carries `Authorization: Bearer <snapToken>`.
+All HTTP services are called with `Authorization: Bearer <token>`. The endhost API receives the
+token only over https.
 
-**4. SNAP Control Service** -- the per-SNAP-node control endpoint. Two RPCs:
-- `GetSnapDataPlaneAddress` -- returns the dataplane's UDP address and WireGuard static public key.
-- `RegisterSnapTunIdentity` -- registers the client's identity, optionally returns a PSK share.
-- Config: the address normally comes from the `SnapControlNode` the Endhost API advertised, unless
-  overridden by `org.scion.snap.controlPlane` / `SCION_SNAP_CONTROL_PLANE` (`--snap-control`).
-- JPAN: `SnapControlClient` -- its static `create(localAS)` factory resolves the endpoint itself
-  (the override, else the first advertised `SnapControlNode`) -- invoked once per `ScionService`
-  from `ScionService.initializeSnapDataPlaneIfEnabled()`.
-- Auth: also carries the same Bearer SNAP token.
+## Bootstrap
 
-**5. SNAP Dataplane** -- the actual WireGuard-style UDP tunnel endpoint. Not an HTTP/protobuf
-service -- a raw UDP protocol.
-- Handshake: a hand-rolled Noise/WireGuard-variant handshake (X25519 + ChaCha20Poly1305 +
-  Blake2s), performed once per channel session. The server assigns a tunnel source address as
-  part of the handshake response.
-- JPAN: `SnapTunnel` (handshake + encrypt/decrypt), wrapped by `SnapUnderlay`, wired into
-  channels via `AbstractScionChannel.snapUnderlay`.
-- After the handshake, every SCION packet the channel sends is wrapped in an encrypted WireGuard
-  packet addressed to this endpoint; the dataplane decapsulates it and forwards it into the real
-  SCION network (and vice versa for replies).
-
-## Diagram
+`ScionService` uses SNAP only when bootstrapped via an endhost API. The SNAP token is either
+configured explicitly (`SCION_SNAP_AUTH_TOKEN`, never renewed) or obtained from the AA with the
+API key (renewed before it expires). The endhost API addresses are configured explicitly, or
+discovered via the configured discovery URL or the one returned by the AA.
 
 ```mermaid
 sequenceDiagram
-    participant App as JPAN client
-    participant AA as Authentication Service
-    participant Disc as Endhost API Discovery
-    participant EP as Endhost API<br/>(chosen candidate)
-    participant SC as SNAP Control Service<br/>(chosen SnapControlNode)
-    participant DP as SNAP Dataplane
+    participant App as JPAN
+    participant AA as AA service
+    participant Disc as Endhost API discovery
+    participant EP as Endhost API
+    participant SC as SNAP control
+    participant TC as snap-tun control
+    participant DP as SNAP data plane
 
-    rect rgb(240,240,255)
-    note over App,AA: 1. Bootstrap (once per ScionService) -- API-key flow
+    note over App,Disc: Once per ScionService (optional steps)
     App->>AA: AuthenticateByKey(apiKey)
-    AA-->>App: snapToken, [endhostApiDiscoveryUrl]
+    AA-->>App: token, [discovery URL]
     App->>Disc: GetEndhostApis()
-    Disc-->>App: [Endhost API candidates]
-    end
+    Disc-->>App: endhost API addresses
 
-    rect rgb(240,255,240)
-    note over App,EP: 2. Local AS discovery
-    App->>EP: ListUnderlays()  [Bearer snapToken]
-    EP-->>App: UDP routers + SnapControlNode(s)<br/>(address, reachable ISD/AS)
-    end
+    note over App,TC: Once per ScionService
+    App->>EP: ListUnderlays()
+    EP-->>App: UDP routers, SNAP control nodes
+    App->>SC: GetSnapDataPlaneAddress()
+    SC-->>App: data plane address, static key, snap-tun control address
+    App->>TC: RegisterSnapTunIdentity(public key)
+    TC-->>App: PSK share
 
-    rect rgb(255,245,230)
-    note over App,SC: 3. SNAP dataplane resolution
-    App->>SC: GetSnapDataPlaneAddress()  [Bearer snapToken]
-    SC-->>App: dataplane UDP address + static key
-    App->>SC: RegisterSnapTunIdentity()  [Bearer snapToken]
-    SC-->>App: PSK share (optional)
-    end
+    note over App,DP: Per channel, repeated for rekeying
+    App->>DP: handshake init
+    DP-->>App: handshake response, assigned tunnel address
 
-    rect rgb(255,235,235)
-    note over App,DP: 4. Per-channel tunnel handshake
-    App->>DP: WireGuard handshake init (UDP)
-    DP-->>App: handshake response + assigned tunnel address
-    end
-
-    note over App,EP: 5. Per-destination path lookup (repeats per new destination)
-    App->>EP: ListSegments()  [Bearer snapToken]
-    EP-->>App: SCION path segments
-
-    note over App,DP: 6. Steady-state traffic
-    App->>DP: encrypted SCION packet
-    DP--)App: encrypted SCION reply
+    note over App,DP: Per destination / per packet
+    App->>EP: ListSegments()
+    EP-->>App: path segments
+    App->>DP: encrypted SCION packets
+    DP--)App: encrypted SCION packets
 ```
 
-Steps 1-4 happen once, at `ScionService` bootstrap (and once per channel for step 4's handshake).
-Step 5 repeats for every new destination. Step 6 is the ongoing data path.
+The result of `GetSnapDataPlaneAddress` is a `SnapDataplaneDetails`. It holds the client identity
+that all tunnels of the service share. The identity is registered once, and again after each token
+renewal.
 
-## Simplified/alternate entry points
+Failure handling:
+- Mode `snap`: creating the service fails if there is no SNAP data plane, including when the
+  service is bootstrapped by other means than an endhost API.
+- Mode `auto`: without a SNAP data plane, channels use plain UDP.
 
-- **Token, no API key**: skip step 1 entirely; supply `org.scion.snap.authToken` (`--snap-token`)
-  directly. Steps 2-6 are unchanged.
-- **Explicit Endhost API, no discovery**: skip step 1's discovery sub-step; supply
-  `org.scion.bootstrap.pathService` (`--endhost-api`) directly.
-- **Explicit SNAP control endpoint, no per-node discovery**: skip resolving the address the
-  Endhost API's `SnapControlNode` advertised; supply `org.scion.snap.controlPlane` (`--snap-control`)
-  directly. Step 3 still runs, just against the overridden address.
+## Limitations
 
-## Known gaps
-
-See `SnapChannelAbstraction.md`'s "Known limitations" for detail, in particular:
-- Step 2 currently only ever uses the *first* `SnapControlNode` an Endhost API advertises -- multiple
-  SNAP nodes serving disjoint ISD/AS sets aren't supported.
-- Step 3 is resolved once per `ScionService` and cached for its lifetime -- there is no
-  re-resolution if the underlying SNAP node's assignment ever changes.
+- Only the first SNAP node that the endhost API advertises is used. Its ISD/AS list becomes the
+  local ISD/AS list; further nodes are ignored (see
+  `LocalAsFromPathServiceTest.create_multipleSnapNodes_onlyFirstIsdAsSetIsUsed_knownLimitation()`).
+  Supporting several nodes would need one data plane per node and choosing the tunnel by
+  destination ISD/AS when sending.
+- The data plane is resolved once per `ScionService` and not resolved again.
