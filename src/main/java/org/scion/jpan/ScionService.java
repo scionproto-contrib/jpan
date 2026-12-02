@@ -308,12 +308,7 @@ public class ScionService {
     // implicit API token
     boolean isTokenFromApiKey = isEmpty(apiToken);
     if (isTokenFromApiKey) {
-      AAClient.Result result;
-      try {
-        result = AAClient.fetch(authKey, authService);
-      } catch (IOException e) {
-        throw new ScionRuntimeException("SNAP authentication failed: " + authService, e);
-      }
+      AAClient.Result result = AAClient.fetch(authKey, authService);
       apiToken = result.snapToken;
       // implicit path service, implicit API token, implicit discovery service
       if (isEmpty(pathServices) && !isEmpty(result.endhostApiDiscoveryUrl)) {

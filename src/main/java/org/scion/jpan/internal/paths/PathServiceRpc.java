@@ -68,6 +68,7 @@ public class PathServiceRpc {
           new Request.Builder()
               .url(baseUrl + "/" + Config.getNApiSegmentServiceName())
               .addHeader("Content-type", "application/proto");
+      // Skip token if we are using plain http.
       String apiAuthToken =
           ProtoHttp.tokenIfHttps(baseUrl, localAS.getSnapTokenSource().getToken());
       if (apiAuthToken != null && !apiAuthToken.isEmpty()) {

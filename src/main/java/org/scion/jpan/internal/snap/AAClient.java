@@ -15,6 +15,7 @@
 package org.scion.jpan.internal.snap;
 
 import java.io.IOException;
+import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.internal.util.HttpEndpoint;
 import org.scion.jpan.internal.util.ProtoHttp;
 import org.scion.jpan.proto.snap.aa.AuthServiceOuterClass;
@@ -23,7 +24,7 @@ public class AAClient {
 
   private AAClient() {}
 
-  public static Result fetch(String apiKey, String serverUrl) throws IOException {
+  public static Result fetch(String apiKey, String serverUrl) {
     String baseUrl = HttpEndpoint.normalizeBaseUrl(serverUrl, "https");
     AuthServiceOuterClass.AuthenticateByKeyRequest request =
         AuthServiceOuterClass.AuthenticateByKeyRequest.newBuilder()
@@ -32,6 +33,7 @@ public class AAClient {
             .setRequestedValidity(0)
             .build();
     byte[] responseBytes;
+    AuthServiceOuterClass.AuthenticateByKeyResponse parsed;
     try {
       responseBytes =
           ProtoHttp.post(
@@ -39,13 +41,14 @@ public class AAClient {
               baseUrl + "/anapaya.aa.v1.AuthService/AuthenticateByKey",
               request.toByteArray(),
               null);
+      parsed =
+          AuthServiceOuterClass.AuthenticateByKeyResponse.newBuilder()
+              .mergeFrom(responseBytes)
+              .build();
     } catch (IOException e) {
-      throw new IOException("AA auth failed: " + e.getMessage(), e);
+      throw new ScionRuntimeException(
+          "SNAP AA auth failed: " + serverUrl + " with " + e.getMessage(), e);
     }
-    AuthServiceOuterClass.AuthenticateByKeyResponse parsed =
-        AuthServiceOuterClass.AuthenticateByKeyResponse.newBuilder()
-            .mergeFrom(responseBytes)
-            .build();
     String discoveryUrl = null;
     if (parsed.hasMetadata() && parsed.getMetadata().hasEndhostApiDiscoveryUrl()) {
       String url = parsed.getMetadata().getEndhostApiDiscoveryUrl();

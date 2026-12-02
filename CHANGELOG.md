@@ -287,7 +287,7 @@ TODO Snap
   share one HTTP helper (`ProtoHttp`) with one connection pool; `LocalAsFromPathService` and
   `EndhostApiDiscoveryClient` no longer create a new connection pool and dispatcher per request.
   Smaller cleanups in `SnapTunnel`, `UdpUnderlay` and visibility of SNAP internals.
-  [#TBD](https://github.com/scionproto-contrib/jpan/pull/TBD)
+  [#339](https://github.com/scionproto-contrib/jpan/pull/339)
 
 ## [0.8.2] - 2026-11-17
 
