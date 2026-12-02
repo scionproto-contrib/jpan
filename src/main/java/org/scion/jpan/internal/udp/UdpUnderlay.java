@@ -12,16 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package org.scion.jpan;
+package org.scion.jpan.internal.udp;
 
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.channels.DatagramChannel;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
-import org.scion.jpan.internal.NatMapping;
+import java.util.stream.Collectors;
+import org.scion.jpan.Path;
 import org.scion.jpan.internal.Underlay;
+import org.scion.jpan.internal.bootstrap.LocalAS;
 import org.scion.jpan.internal.header.PathRawParserLight;
 import org.scion.jpan.internal.header.ScionHeaderParser;
 
@@ -29,19 +32,19 @@ import org.scion.jpan.internal.header.ScionHeaderParser;
  * Sends and receives underlay packets directly over UDP, to and from the border routers of the
  * local AS. Uses a {@link NatMapping} to find the source address when the host is behind a NAT.
  */
-final class UdpUnderlay implements Underlay {
+public final class UdpUnderlay implements Underlay {
 
-  private final ScionService service;
+  private final LocalAS localAS;
   private final DatagramChannel channel;
   // Created lazily.
   private final AtomicReference<NatMapping> natMapping = new AtomicReference<>();
 
   /**
-   * @param service the service, or {@code null}
+   * @param localAS the local AS, or {@code null}
    * @param channel the channel, or {@code null} for a new one
    */
-  UdpUnderlay(ScionService service, DatagramChannel channel) throws IOException {
-    this.service = service;
+  public UdpUnderlay(LocalAS localAS, DatagramChannel channel) throws IOException {
+    this.localAS = localAS;
     this.channel = channel != null ? channel : DatagramChannel.open();
   }
 
@@ -62,22 +65,34 @@ final class UdpUnderlay implements Underlay {
 
   @Override
   public void onBound() {
-    if (service != null) {
+    if (localAS != null) {
       getNatMapping();
     }
   }
 
+  /**
+   * Determine the IPs that should be used as SRC address in a SCION header. These may differ from
+   * the external IP in case we are behind a NAT. The source address should be the NAT mapped
+   * address.
+   *
+   * @return Mapping of external addresses, potentially one for each border router.
+   */
   private NatMapping getNatMapping() {
     NatMapping mapping = natMapping.get();
     if (mapping != null) {
       return mapping;
     }
-    if (service == null) {
+    if (localAS == null) {
       throw new IllegalStateException("This operation requires a ScionService.");
     }
     synchronized (natMapping) {
       if (natMapping.get() == null) {
-        natMapping.set(service.getNatMapping(channel));
+        List<InetSocketAddress> interfaces =
+            localAS.getBorderRouters().stream()
+                .map(LocalAS.BorderRouter::getInternalAddress)
+                .collect(Collectors.toList());
+        mapping = NatMapping.createMapping(channel, interfaces);
+        natMapping.set(mapping);
       }
     }
     return natMapping.get();
@@ -105,13 +120,13 @@ final class UdpUnderlay implements Underlay {
 
   @Override
   public InetSocketAddress firstHopOfResponse(ByteBuffer buffer, InetSocketAddress srcAddress) {
-    if (service != null) {
+    if (localAS != null) {
       int pathPos = ScionHeaderParser.extractPathHeaderPosition(buffer);
       // If we have a path we need to use it to get the return address.
       // If we don't have a path (local AS) we need to use the underlay IP address.
       if (pathPos > 0) {
         int interfaceId = PathRawParserLight.extractLastInterfaceID(buffer, pathPos);
-        return service.getBorderRouterAddress(interfaceId);
+        return localAS.getBorderRouterAddress(interfaceId);
       }
     }
     // With path length == 0 or without ScionService we just use the IP source address.
@@ -134,7 +149,7 @@ final class UdpUnderlay implements Underlay {
   @Override
   public int send(ByteBuffer buffer, Path path) throws IOException {
     InetSocketAddress remoteHost = path.getFirstHopAddress();
-    if (service != null && path.getRawPath().length == 0) {
+    if (localAS != null && path.getRawPath().length == 0) {
       // For intra-AS traffic we need to send packets directly to the originating underlay address.
       // This is necessary to handle NAT.
       // Unfortunately this does not work if:
@@ -145,7 +160,7 @@ final class UdpUnderlay implements Underlay {
 
       // For intra-AS traffic we also need to respect the port range and use 30041 when applicable
       // (the remote host may be running a dispatcher).
-      remoteHost = service.getLocalPortRange().mapToLocalPort(remoteHost);
+      remoteHost = localAS.getPortRange().mapToLocalPort(remoteHost);
     }
     return channel.send(buffer, remoteHost);
   }

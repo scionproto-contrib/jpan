@@ -31,6 +31,7 @@ import org.scion.jpan.internal.header.HeaderConstants;
 import org.scion.jpan.internal.header.ScionHeaderParser;
 import org.scion.jpan.internal.header.ScmpParser;
 import org.scion.jpan.internal.snap.SnapUnderlay;
+import org.scion.jpan.internal.udp.UdpUnderlay;
 import org.scion.jpan.internal.util.ByteUtil;
 import org.scion.jpan.internal.util.Config;
 import org.scion.jpan.selectors.PathSelector;
@@ -103,7 +104,7 @@ abstract class AbstractScionChannel<C extends AbstractScionChannel<?>> implement
 
   static Underlay createUdpUnderlay(ScionService service, DatagramChannel channel) {
     try {
-      return new UdpUnderlay(service, channel);
+      return new UdpUnderlay(service == null ? null : service.getLocalAS(), channel);
     } catch (IOException e) {
       throw new ScionRuntimeException(e);
     }

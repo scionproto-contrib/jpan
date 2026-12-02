@@ -22,7 +22,7 @@ import java.nio.channels.DatagramChannel;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicReference;
 import org.scion.jpan.*;
-import org.scion.jpan.internal.NatMapping;
+import org.scion.jpan.internal.udp.NatMapping;
 
 /**
  * This class provides utility functions to detect the external IP address of a device that is used

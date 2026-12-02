@@ -23,6 +23,7 @@ import java.nio.channels.DatagramChannel;
 import java.util.Arrays;
 import java.util.function.Predicate;
 import org.junit.jupiter.api.Test;
+import org.scion.jpan.internal.udp.STUN;
 import org.scion.jpan.internal.util.ByteUtil;
 import org.scion.jpan.testutil.MockNetwork;
 
@@ -243,11 +244,11 @@ class StunTest {
       0x56, 0x6f, 0x76, 0x69, 0x64, 0x61, 0x2e, 0x6f,
       0x72, 0x67, 0x20, 0x30, 0x2e, 0x39, 0x36, 0x0,
     };
-    //  [main] INFO org.scion.jpan.internal.STUN - MAPPED_ADDRESS: /129.132.230.73:33397
-    //  [main] INFO org.scion.jpan.internal.STUN - SOURCE_ADDRESS: /66.51.128.11:3478
-    //  [main] INFO org.scion.jpan.internal.STUN - CHANGED_ADDRESS: /66.51.128.12:3479
-    //  [main] INFO org.scion.jpan.internal.STUN - OLD_XOR_MAPPED_ADDRESS: /129.132.230.73:33397
-    //  [main] INFO org.scion.jpan.internal.STUN - SOFTWARE: Vovida.org 0.96
+    //  [main] INFO org.scion.jpan.internal.udp.STUN - MAPPED_ADDRESS: /129.132.230.73:33397
+    //  [main] INFO org.scion.jpan.internal.udp.STUN - SOURCE_ADDRESS: /66.51.128.11:3478
+    //  [main] INFO org.scion.jpan.internal.udp.STUN - CHANGED_ADDRESS: /66.51.128.12:3479
+    //  [main] INFO org.scion.jpan.internal.udp.STUN - OLD_XOR_MAPPED_ADDRESS: /129.132.230.73:33397
+    //  [main] INFO org.scion.jpan.internal.udp.STUN - SOFTWARE: Vovida.org 0.96
     testRecordedResponseNoCheck(ba);
   }
 
@@ -269,12 +270,12 @@ class StunTest {
       0x72, 0x27, 0x0, 0x0, 0x80, 0x28, 0x0, 0x4,
       0x80, 0x4b, 0xc2, 0x43,
     };
-    //  [main] INFO org.scion.jpan.internal.STUN - XOR_MAPPED_ADDRESS: /129.132.230.73:46582
-    //  [main] INFO org.scion.jpan.internal.STUN - MAPPED_ADDRESS: /129.132.230.73:46582
-    //  [main] INFO org.scion.jpan.internal.STUN - RESPONSE_ORIGIN: /185.125.180.70:3478
-    //  [main] INFO org.scion.jpan.internal.STUN - OTHER_ADDRESS: /185.125.180.71:3479
-    //  [main] INFO org.scion.jpan.internal.STUN - SOFTWARE: Coturn-4.5.1.1 'dan Eider'
-    //  [main] INFO org.scion.jpan.internal.STUN - FINGERPRINT: match = true
+    //  [main] INFO org.scion.jpan.internal.udp.STUN - XOR_MAPPED_ADDRESS: /129.132.230.73:46582
+    //  [main] INFO org.scion.jpan.internal.udp.STUN - MAPPED_ADDRESS: /129.132.230.73:46582
+    //  [main] INFO org.scion.jpan.internal.udp.STUN - RESPONSE_ORIGIN: /185.125.180.70:3478
+    //  [main] INFO org.scion.jpan.internal.udp.STUN - OTHER_ADDRESS: /185.125.180.71:3479
+    //  [main] INFO org.scion.jpan.internal.udp.STUN - SOFTWARE: Coturn-4.5.1.1 'dan Eider'
+    //  [main] INFO org.scion.jpan.internal.udp.STUN - FINGERPRINT: match = true
     testRecordedResponseNoCheck(ba);
   }
 
@@ -285,7 +286,7 @@ class StunTest {
 
   @Test
   void testResponseFromPublicServers_Error400() {
-    //  [main] ERROR org.scion.jpan.internal.STUN - 400: Bad Request
+    //  [main] ERROR org.scion.jpan.internal.udp.STUN - 400: Bad Request
     //  Bad Request: The request was malformed.  The client SHOULD NOT
     //  retry the request without modification from the previous
     //  attempt.  The server may not be able to generate a valid
