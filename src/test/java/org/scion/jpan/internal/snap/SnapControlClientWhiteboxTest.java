@@ -33,17 +33,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.scion.jpan.Constants;
 import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.proto.snap.ControlService;
 import org.scion.jpan.testutil.TestUtil;
 
 /**
- * Whitebox coverage for {@link SnapControlClient} branches the higher-level (always-plain-HTTP)
- * SNAP API tests never exercise: URL normalization, address parsing, the error handling of {@link
- * SnapControlClient#getDataPlaneAddress}, {@link SnapControlClient#registerSnapTunIdentity}'s
- * validation/response handling, the Authorization header, and hostname verification over a genuine
- * TLS connection.
+ * {@link SnapControlClient}: address parsing, error handling, the Authorization header and TLS,
+ * against a {@link MockWebServer}.
  */
 class SnapControlClientWhiteboxTest {
 
@@ -52,7 +48,6 @@ class SnapControlClientWhiteboxTest {
 
   @AfterEach
   void afterEach() throws Exception {
-    System.clearProperty(Constants.PROPERTY_SNAP_AUTH_TOKEN);
     System.clearProperty("javax.net.ssl.trustStore");
     System.clearProperty("javax.net.ssl.trustStoreType");
     System.clearProperty("javax.net.ssl.trustStorePassword");
@@ -97,10 +92,7 @@ class SnapControlClientWhiteboxTest {
 
   @Test
   void verifyHostname_mismatchedHostnameOnTrustedChain_stillConnects() throws Exception {
-    // Documents CURRENT behavior (see SnapControlClient's constructor comment: "If that fails we
-    // issue a warning but still allow the connection."). This does NOT mean the mismatch is
-    // undetected -- isIpLiteral_hostname_returnsFalse plus the DEFAULT_VERIFIER call above prove
-    // the check runs -- only that its result is currently ignored rather than enforced.
+    // A hostname mismatch is only logged as a warning, see SnapControlClient.
     HeldCertificate serverCert =
         new HeldCertificate.Builder()
             .commonName("not-the-name-we-connect-to")
@@ -122,8 +114,7 @@ class SnapControlClientWhiteboxTest {
 
   @Test
   void verifyHostname_untrustedCertificateChain_stillFails() throws Exception {
-    // Contrast with the test above: the hostname check being toothless does not also weaken basic
-    // certificate-chain trust -- an untrusted certificate must still cause the connection to fail.
+    // Unlike the hostname, the certificate chain is enforced.
     HeldCertificate serverCert =
         new HeldCertificate.Builder()
             .commonName("localhost")
@@ -155,17 +146,14 @@ class SnapControlClientWhiteboxTest {
 
   @Test
   void getDataPlaneAddress_malformedStaticKeyLength_returnsNull() throws Exception {
-    server = new MockWebServer();
     ControlService.GetSnapDataPlaneAddressResponse malformed =
         ControlService.GetSnapDataPlaneAddressResponse.newBuilder()
             .setAddress("127.0.0.1:12345")
             .setSnapStaticX25519(ByteString.copyFrom(new byte[16])) // must be 32 bytes
             .build();
-    server.enqueue(protoResponse(malformed.toByteArray()));
-    server.start();
+    String url = startServer(protoResponse(malformed.toByteArray()));
 
-    SnapControlClient client =
-        new SnapControlClient("http://" + server.getHostName() + ":" + server.getPort(), null);
+    SnapControlClient client = new SnapControlClient(url, null);
 
     assertNull(client.getDataPlaneAddress());
   }
@@ -173,16 +161,13 @@ class SnapControlClientWhiteboxTest {
   @Test
   void getDataPlaneAddress_missingStaticKey_returnsNull() throws Exception {
     // Without the data plane's static key, no tunnel can be established.
-    server = new MockWebServer();
     ControlService.GetSnapDataPlaneAddressResponse noKey =
         ControlService.GetSnapDataPlaneAddressResponse.newBuilder()
             .setAddress("127.0.0.1:12345")
             .build();
-    server.enqueue(protoResponse(noKey.toByteArray()));
-    server.start();
+    String url = startServer(protoResponse(noKey.toByteArray()));
 
-    SnapControlClient client =
-        new SnapControlClient("http://" + server.getHostName() + ":" + server.getPort(), null);
+    SnapControlClient client = new SnapControlClient(url, null);
 
     assertNull(client.getDataPlaneAddress());
   }
@@ -217,16 +202,13 @@ class SnapControlClientWhiteboxTest {
     // this "the server actually assigns a real PSK" branch is otherwise never exercised.
     byte[] serverPsk = new byte[32];
     Arrays.fill(serverPsk, (byte) 0x42);
-    server = new MockWebServer();
     ControlService.RegisterSnapTunIdentityResponse response =
         ControlService.RegisterSnapTunIdentityResponse.newBuilder()
             .setPskShare(ByteString.copyFrom(serverPsk))
             .build();
-    server.enqueue(protoResponse(response.toByteArray()));
-    server.start();
+    String url = startServer(protoResponse(response.toByteArray()));
 
-    SnapControlClient client =
-        new SnapControlClient("http://" + server.getHostName() + ":" + server.getPort(), null);
+    SnapControlClient client = new SnapControlClient(url, null);
 
     byte[] returnedPsk = client.registerSnapTunIdentity(new byte[32]);
 
@@ -235,16 +217,13 @@ class SnapControlClientWhiteboxTest {
 
   @Test
   void registerSnapTunIdentity_malformedResponsePskLength_throws() throws Exception {
-    server = new MockWebServer();
     ControlService.RegisterSnapTunIdentityResponse malformed =
         ControlService.RegisterSnapTunIdentityResponse.newBuilder()
             .setPskShare(ByteString.copyFrom(new byte[10])) // must be 32 bytes
             .build();
-    server.enqueue(protoResponse(malformed.toByteArray()));
-    server.start();
+    String url = startServer(protoResponse(malformed.toByteArray()));
 
-    SnapControlClient client =
-        new SnapControlClient("http://" + server.getHostName() + ":" + server.getPort(), null);
+    SnapControlClient client = new SnapControlClient(url, null);
 
     assertThrows(ScionRuntimeException.class, () -> client.registerSnapTunIdentity(new byte[32]));
   }
@@ -256,15 +235,9 @@ class SnapControlClientWhiteboxTest {
   @Test
   void post_withAuthTokenConfigured_attachesAuthorizationHeader() throws Exception {
     String token = "s3cr3t";
-    System.setProperty(Constants.PROPERTY_SNAP_AUTH_TOKEN, token);
-    server = new MockWebServer();
-    server.enqueue(validGetDataPlaneAddressResponse());
-    server.start();
+    String url = startServer(validGetDataPlaneAddressResponse());
 
-    SnapControlClient client =
-        new SnapControlClient(
-            "http://" + server.getHostName() + ":" + server.getPort(),
-            SnapTokenSource.ofStatic(token));
+    SnapControlClient client = new SnapControlClient(url, SnapTokenSource.ofStatic(token));
     client.getDataPlaneAddress();
 
     RecordedRequest recorded = server.takeRequest(2, TimeUnit.SECONDS);
@@ -274,12 +247,9 @@ class SnapControlClientWhiteboxTest {
 
   @Test
   void post_withoutAuthTokenConfigured_omitsAuthorizationHeader() throws Exception {
-    server = new MockWebServer();
-    server.enqueue(validGetDataPlaneAddressResponse());
-    server.start();
+    String url = startServer(validGetDataPlaneAddressResponse());
 
-    SnapControlClient client =
-        new SnapControlClient("http://" + server.getHostName() + ":" + server.getPort(), null);
+    SnapControlClient client = new SnapControlClient(url, null);
     client.getDataPlaneAddress();
 
     RecordedRequest recorded = server.takeRequest(2, TimeUnit.SECONDS);
@@ -290,6 +260,14 @@ class SnapControlClientWhiteboxTest {
   // -------------------------------------------------------------------------
   // Helpers
   // -------------------------------------------------------------------------
+
+  /** Starts a plain HTTP server with one queued response and returns its URL. */
+  private String startServer(MockResponse response) throws Exception {
+    server = new MockWebServer();
+    server.enqueue(response);
+    server.start();
+    return "http://" + server.getHostName() + ":" + server.getPort();
+  }
 
   private static MockResponse protoResponse(byte[] body) {
     return new MockResponse()

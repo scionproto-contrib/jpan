@@ -31,16 +31,8 @@ import org.scion.jpan.ScmpSenderAsync;
 import org.scion.jpan.testutil.MockNetwork2;
 
 /**
- * Covers {@link ScmpSenderAsync} wired up for SNAP end-to-end through the real, public {@link
- * ScmpSenderAsync.Builder}, backed by a real (mock) {@code ScionService} pointed at a genuinely
- * running {@link org.scion.jpan.testutil.MockSnapService} (via {@link MockNetwork2#startSnap}).
- *
- * <p>There is no mock border router wired into this path (unlike the older {@code MockNetwork} +
- * {@code MockScmpHandler} used by {@link ScmpSenderAsyncTest}, an independent mock that doesn't
- * compose with {@code MockNetwork2}), so this cannot assert an actual SCMP reply. It does cover
- * building the channel via the real SNAP-aware {@code Builder} path, completing the real WireGuard
- * handshake, installing the SNAP-assigned source address, encrypting and sending SCMP
- * echo/traceroute requests over the tunnel, and a clean, non-throwing {@code close()}.
+ * {@link ScmpSenderAsync} with SNAP. The mock network has no SCMP responder, so this only checks
+ * that requests are sent through the tunnel and that the sender closes cleanly.
  */
 class ScmpSenderAsyncSnapTest {
 
@@ -77,8 +69,6 @@ class ScmpSenderAsyncSnapTest {
         assertTrue(seqId >= 0);
         sender.sendTraceroute(path);
       } finally {
-        // Must not throw: this is exactly the shared-channel double-close hazard that
-        // AbstractScionChannel.close()'s snapOwnsChannel guard exists to avoid.
         assertDoesNotThrow(sender::close);
       }
 

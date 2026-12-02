@@ -20,12 +20,10 @@ import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import org.scion.jpan.Constants;
 import org.scion.jpan.Path;
 import org.scion.jpan.Scion;
 import org.scion.jpan.ScionDatagramChannel;
 import org.scion.jpan.ScionService;
-import org.scion.jpan.ScionUtil;
 import org.scion.jpan.testutil.MockEchoServer;
 import org.scion.jpan.testutil.MockNetwork2;
 import org.scion.jpan.testutil.MockSnapApiTokenService;
@@ -33,22 +31,14 @@ import org.scion.jpan.testutil.MockSnapService;
 import org.scion.jpan.testutil.TestUtil;
 
 /**
- * Covers {@code SnapControlClient.registerSnapTunIdentity()} through the real, public {@code
- * ScionDatagramChannel} API rather than by calling {@code internal.snap} classes directly.
- *
- * <p>{@code SnapTunnel} only calls {@code registerSnapTunIdentity()} when the dataplane response
- * advertises a {@code snap_tun_control_address}, an optional field the other SNAP API tests leave
- * unset. {@link MockSnapService#enableSnapTunControlAddress()} makes the mock advertise its own
- * control URL for that field, so the client genuinely round-trips an HTTP request to it, observed
- * via {@link MockSnapService#getRegisterIdentityCallCount()}.
+ * Registration of the client identity ({@code RegisterSnapTunIdentity}) via the channel API. The
+ * identity is only registered if the data plane advertises a snap-tun control address, see {@link
+ * MockSnapService#enableSnapTunControlAddress()}.
  */
 class SnapTunIdentityRegistrationTest {
 
-  // Same AS as the local client (ASff00_0_112): PathBuilder returns a path with an empty raw path
-  // for same-AS traffic, which is required for the round-trip verification below to work -- see
-  // SnapScionDatagramChannelTest's comment for why.
-  private static final long DST_IA = ScionUtil.parseIA("1-ff00:0:112");
-  private static final InetSocketAddress DST_ADDRESS = new InetSocketAddress("::1", 12345);
+  private static final long DST_IA = SnapScionDatagramChannelTest.DST_IA;
+  private static final InetSocketAddress DST_ADDRESS = SnapScionDatagramChannelTest.DST_ADDRESS;
 
   @AfterEach
   void afterEach() {
@@ -74,14 +64,8 @@ class SnapTunIdentityRegistrationTest {
         byte[] sent = {1, 2, 3};
         channel.send(ByteBuffer.wrap(sent), path);
 
-        // The handshake must have called registerSnapTunIdentity() against the mock's control
-        // server.
         assertEquals(1, snap.getRegisterIdentityCallCount());
-
-        // And the resulting handshake still works end-to-end: data round-trips through the mirror.
-        byte[] received = TestUtil.receiveWithRetry(channel);
-        assertNotNull(received, "expected the mirrored reply to come back through the SNAP tunnel");
-        assertArrayEquals(sent, received);
+        assertArrayEquals(sent, TestUtil.receiveWithRetry(channel));
       }
     }
   }
@@ -119,10 +103,7 @@ class SnapTunIdentityRegistrationTest {
       snap.relayTo(mirror.getAddress());
       snap.enableSnapTunControlAddress();
       snap.rejectExpiredJwt();
-      // Use the API key flow instead of the static token configured by MockNetwork2.
-      System.clearProperty(Constants.PROPERTY_SNAP_AUTH_TOKEN);
-      System.setProperty(Constants.PROPERTY_SNAP_AUTH_SERVICE, aaService.getBaseUrl());
-      System.setProperty(Constants.PROPERTY_SNAP_AUTH_KEY, MockSnapApiTokenService.API_KEY);
+      nw.useSnapApiKey(aaService);
 
       ScionService service = Scion.defaultService();
       Path path = service.getPaths(DST_IA, DST_ADDRESS).get(0);
@@ -135,25 +116,17 @@ class SnapTunIdentityRegistrationTest {
         assertEquals(1, aaService.getIssuedTokenCount());
 
         // The token is renewed before it expires and the identity is re-registered with it.
-        long deadline = System.currentTimeMillis() + 5000;
-        while (snap.getRegisterIdentityCallCount() < 2 && System.currentTimeMillis() < deadline) {
-          Thread.sleep(20);
-        }
-        assertTrue(snap.getRegisterIdentityCallCount() >= 2, "identity not re-registered");
+        TestUtil.waitFor(() -> snap.getRegisterIdentityCallCount() >= 2, 5000, "re-registration");
         assertTrue(aaService.getIssuedTokenCount() >= 2);
         assertNotEquals(firstToken, snap.getRegisterIdentityTokens().get(1));
 
         // The tunnel still works after the first token has expired.
-        while (!MockSnapApiTokenService.isExpiredJwt(firstToken)) {
-          Thread.sleep(50);
-        }
+        TestUtil.waitFor(
+            () -> MockSnapApiTokenService.isExpiredJwt(firstToken), 5000, "token expiry");
         byte[] sent = {4, 5, 6};
         channel.send(ByteBuffer.wrap(sent), path);
         assertArrayEquals(sent, TestUtil.receiveWithRetry(channel));
       }
-    } finally {
-      System.clearProperty(Constants.PROPERTY_SNAP_AUTH_SERVICE);
-      System.clearProperty(Constants.PROPERTY_SNAP_AUTH_KEY);
     }
   }
 }
