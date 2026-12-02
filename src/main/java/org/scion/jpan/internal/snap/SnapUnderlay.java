@@ -17,7 +17,6 @@ package org.scion.jpan.internal.snap;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
-import java.net.StandardProtocolFamily;
 import java.nio.ByteBuffer;
 import java.nio.channels.DatagramChannel;
 import java.util.Arrays;
@@ -60,23 +59,15 @@ public final class SnapUnderlay implements Underlay {
       return null;
     }
 
-    // SNAP requires an IPv4 channel: the dataplane is IPv4-only, but a platform-default
-    // DatagramChannel#open() can come back IPv6/dual-stack depending on the JVM/platform (this
-    // varies even across runs on the same machine). Since this channel becomes SnapUnderlay's real
-    // transport, that mismatch would otherwise only surface as a slow handshake timeout.
-    if (channel == null) {
-      try {
-        channel = DatagramChannel.open(StandardProtocolFamily.INET);
-      } catch (IOException e) {
-        throw new ScionRuntimeException("Could not create IPv4 socket for SNAP", e);
-      }
-    }
-
     return SnapUnderlay.create(
         channel, dp.getAddress(), Arrays.copyOf(dp.getSnapStaticX25519(), 32), dp.getIdentity());
   }
 
-  /** Builds a SNAP tunnel from already-resolved SNAP dataplane configuration. */
+  /**
+   * Builds a SNAP tunnel from already-resolved SNAP dataplane configuration.
+   *
+   * @param channel the channel for the tunnel, or {@code null} for a new IPv4 channel
+   */
   private static SnapUnderlay create(
       DatagramChannel channel,
       InetSocketAddress dataPlaneAddress,

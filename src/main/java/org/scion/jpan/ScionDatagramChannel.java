@@ -24,7 +24,6 @@ import java.nio.channels.DatagramChannel;
 import java.nio.channels.NotYetConnectedException;
 import org.scion.jpan.internal.header.HeaderConstants;
 import org.scion.jpan.internal.header.ScionHeaderParser;
-import org.scion.jpan.internal.snap.SnapUnderlay;
 import org.scion.jpan.internal.util.ByteUtil;
 import org.scion.jpan.internal.util.SimpleCache;
 import org.scion.jpan.selectors.PathSelector;
@@ -45,24 +44,20 @@ public class ScionDatagramChannel extends AbstractScionChannel<ScionDatagramChan
   private final SimpleCache<InetSocketAddress, PathSelector> resolvedDestinations =
       new SimpleCache<>(100, true);
 
-  @Deprecated // TODO remove in 0.8.0. Please you the other constructor
+  /**
+   * @param service the service, or {@code null}
+   * @param channel the channel to use, or {@code null} for a new one. If the service has a SNAP
+   *     data plane, the channel carries the SNAP tunnel.
+   * @param connectSelector the path selector for {@link #connect(SocketAddress)}
+   * @param factory the path selector factory for {@link #send(ByteBuffer, SocketAddress)}
+   */
   protected ScionDatagramChannel(
       ScionService service,
       java.nio.channels.DatagramChannel channel,
       PathSelector connectSelector,
       PathSelectorFactory factory)
       throws IOException {
-    this(service, channel, connectSelector, factory, null);
-  }
-
-  protected ScionDatagramChannel(
-      ScionService service,
-      java.nio.channels.DatagramChannel channel,
-      PathSelector connectSelector,
-      PathSelectorFactory factory,
-      SnapUnderlay snapUnderlay)
-      throws IOException {
-    super(service, channel, connectSelector, factory, snapUnderlay);
+    super(service, channel, connectSelector, factory);
   }
 
   /**
@@ -360,15 +355,6 @@ public class ScionDatagramChannel extends AbstractScionChannel<ScionDatagramChan
         service = ScionService.defaultService();
       }
 
-      SnapUnderlay snap = null;
-      if (service != null) {
-        snap = SnapUnderlay.tryCreate(service.getSnapDataPlane(), channel);
-        if (snap != null) {
-          // SNAP create a channel if the incoming channel was 'null'
-          channel = snap.channel();
-        }
-      }
-
       if (selector == null && service != null) {
         selector = PathSelectorWithRefresh.create(service, PathPolicy.DEFAULT);
       }
@@ -377,7 +363,7 @@ public class ScionDatagramChannel extends AbstractScionChannel<ScionDatagramChan
         factory = PathSelectorWithRefresh.Factory.create(PathPolicy.DEFAULT);
       }
 
-      return new ScionDatagramChannel(service, channel, selector, factory, snap);
+      return new ScionDatagramChannel(service, channel, selector, factory);
     }
   }
 }

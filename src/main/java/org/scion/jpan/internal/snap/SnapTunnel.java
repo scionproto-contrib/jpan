@@ -181,6 +181,9 @@ final class SnapTunnel {
     this.rehandshakeBudgetMillis = builder.rehandshakeBudgetMillis;
     this.identity = builder.identity != null ? builder.identity : new SnapIdentity(null);
     try {
+      // SNAP requires an IPv4 channel: the data plane is IPv4-only, but a platform-default
+      // DatagramChannel.open() can come back IPv6/dual-stack depending on the JVM/platform. That
+      // mismatch would otherwise only surface as a slow handshake timeout.
       this.underlay =
           builder.underlay != null
               ? builder.underlay
@@ -563,7 +566,7 @@ final class SnapTunnel {
     // The send of the handshake init implicitly binds an unbound channel -- this is the first point
     // where a caller-supplied (or platform-default-opened) channel's actually resolved address
     // family is knowable, since a family-unspecified DatagramChannel does not reliably expose what
-    // it will bind to beforehand (this is platform/JVM-dependent, see SnapUnderlay.tryCreate()).
+    // it will bind to beforehand (this is platform/JVM-dependent, see the constructor).
     // SNAP's dataplane is IPv4-only, so failing fast here with a clear error beats silently waiting
     // out the receive-timeout for a handshake response that an IPv6-bound socket will never see.
     InetSocketAddress boundAddress = (InetSocketAddress) underlay.getLocalAddress();
