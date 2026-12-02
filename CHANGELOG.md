@@ -281,7 +281,7 @@ TODO Snap
   in every builder. `ScionDatagramChannel` and `SelectingDatagramChannel` lose the constructor
   argument `SnapUnderlay`; the remaining `ScionDatagramChannel` constructor is no longer
   deprecated and uses SNAP when the service has a SNAP data plane.
-  [#TBD](https://github.com/scionproto-contrib/jpan/pull/TBD)
+  [#338](https://github.com/scionproto-contrib/jpan/pull/338)
 
 ## [0.8.2] - 2026-11-17
 
