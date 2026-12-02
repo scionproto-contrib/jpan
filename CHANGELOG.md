@@ -271,7 +271,7 @@ TODO Snap
   [#334](https://github.com/scionproto-contrib/jpan/pull/334)
 - SNAP: the keepalive timer renews the session through the same background renewal as sending;
   fixed outdated comments.
-  [#TBD](https://github.com/scionproto-contrib/jpan/pull/TBD)
+  [#335](https://github.com/scionproto-contrib/jpan/pull/335)
 
 ## [0.8.2] - 2026-11-17
 
