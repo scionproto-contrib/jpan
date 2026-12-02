@@ -355,8 +355,8 @@ final class SnapTunnel {
 
   /**
    * Renews the session on the keepalive thread, unless a renewal is already scheduled or running.
-   * Failures are logged; the next request (or keepalive tick) tries again, until the tunnel is
-   * closed for good (see {@link #ensureConnected()}).
+   * Requested by sending, receiving and the keepalive tick. Failures are logged; the next request
+   * tries again, until the tunnel is closed for good (see {@link #ensureConnected()}).
    */
   private void requestRenewal() {
     ScheduledExecutorService timer = keepaliveTimer;
@@ -789,13 +789,13 @@ final class SnapTunnel {
   }
 
   /**
-   * Renews the session if it is due for rekey, otherwise sends a WireGuard keepalive (data packet
-   * with empty plaintext) if nothing was sent for one keepalive interval. Like WireGuard's
+   * Requests a renewal if the session is due for rekey, otherwise sends a WireGuard keepalive (data
+   * packet with empty plaintext) if nothing was sent for one keepalive interval. Like WireGuard's
    * persistent keepalive, any outgoing packet resets the idle time.
    *
    * @return nanoseconds until the next check
    */
-  private synchronized long sendKeepaliveIfIdle() throws IOException {
+  private long sendKeepaliveIfIdle() throws IOException {
     long intervalNanos = keepaliveIntervalNanos;
     SnapSession session = sessions.current;
     if (session == null) {
@@ -805,10 +805,10 @@ final class SnapTunnel {
       // Only sendPacket() and the start of receivePacket() request a renewal. A receive-only
       // application, e.g. one blocked in receivePacket(), never does, so without this the session
       // would expire and the keepalives would be sent with keys the data plane rejects. The
-      // handshake init counts as outgoing traffic, so no keepalive is needed afterwards.
-      // With retransmissions, this may hold the instance lock for up to rekeyAttemptTimeMillis;
-      // a failure is retried on the next tick, until the tunnel is closed for good.
-      ensureConnected();
+      // renewal runs on this (single) timer thread right after this tick; its handshake init
+      // counts as outgoing traffic, so no keepalive is needed. A failure is retried on the next
+      // tick, until the tunnel is closed for good.
+      requestRenewal();
       return intervalNanos;
     }
     long idleNanos = nanoClock.getAsLong() - lastSendNanos;

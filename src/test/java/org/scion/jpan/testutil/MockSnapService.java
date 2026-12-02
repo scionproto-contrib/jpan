@@ -63,7 +63,7 @@ public class MockSnapService implements AutoCloseable {
   private static final int TYPE_COOKIE_REPLY = 3;
   private static final int TYPE_DATA = 4;
 
-  // These must be identical to the constants in SnapTunnel.
+  // These must be identical to the constants in NoiseHandshake.
   private static final byte[] INITIAL_CHAIN_KEY = {
     96,
     (byte) 226,
@@ -457,7 +457,7 @@ public class MockSnapService implements AutoCloseable {
       hash = b2sHash(hash, erPub); // H5
 
       // Build the responder's side of the noise handshake (mirrors the initiator's response
-      // processing in SnapTunnel.ensureConnected).
+      // processing in NoiseHandshake.complete()).
       temp = b2sHmac(ck, erPub); // HMAC(CK3, e_r_pub) — raw bytes, SNAP variant
       ck = b2sHmac(temp, new byte[] {0x01}); // CK4
       temp = b2sHmac(ck, dh(erPriv, eiPubKey)); // HMAC(CK4, DH(e_r, e_i))
@@ -489,7 +489,7 @@ public class MockSnapService implements AutoCloseable {
       // Derive the data-plane transport keys (Noise "split"): both sides compute the same temp1
       // from ck (CK7), then k1/k2 -- the initiator (client) takes k1 as its send key and k2 as its
       // receive key, so the responder (this mock) takes k1 as its receive key and k2 as its send
-      // key, matching SnapTunnel.ensureConnected()'s sendKey/recvKey derivation.
+      // key, matching NoiseHandshake.complete()'s sendKey/recvKey derivation.
       byte[] temp1 = b2sHmac(ck, new byte[0]);
       byte[] k1 = b2sHmac(temp1, new byte[] {0x01});
       byte[] k2 = b2sHmac2(temp1, k1, new byte[] {0x02});
