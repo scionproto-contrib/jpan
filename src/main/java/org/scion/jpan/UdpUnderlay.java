@@ -32,8 +32,8 @@ final class UdpUnderlay implements Underlay {
 
   private final ScionService service;
   private final DatagramChannel channel;
-  // Guarded by `this`.
-  private NatMapping natMapping;
+  // Created lazily; written under the lock of `this`, so that it is created only once.
+  private volatile NatMapping natMapping;
 
   /**
    * @param service the service, or {@code null}
@@ -66,14 +66,20 @@ final class UdpUnderlay implements Underlay {
     }
   }
 
-  private synchronized NatMapping getNatMapping() {
+  private NatMapping getNatMapping() {
+    NatMapping mapping = natMapping;
+    if (mapping != null) {
+      return mapping;
+    }
     if (service == null) {
       throw new IllegalStateException("This operation requires a ScionService.");
     }
-    if (natMapping == null) {
-      natMapping = service.getNatMapping(channel);
+    synchronized (this) {
+      if (natMapping == null) {
+        natMapping = service.getNatMapping(channel);
+      }
+      return natMapping;
     }
-    return natMapping;
   }
 
   @Override
@@ -112,9 +118,10 @@ final class UdpUnderlay implements Underlay {
   }
 
   @Override
-  public synchronized void onPacketReceived(InetSocketAddress srcAddress) {
-    if (natMapping != null) {
-      natMapping.touch(srcAddress);
+  public void onPacketReceived(InetSocketAddress srcAddress) {
+    NatMapping mapping = natMapping;
+    if (mapping != null) {
+      mapping.touch(srcAddress);
     }
   }
 

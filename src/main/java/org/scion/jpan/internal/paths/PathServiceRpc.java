@@ -27,6 +27,7 @@ import org.scion.jpan.ScionUtil;
 import org.scion.jpan.internal.bootstrap.LocalAS;
 import org.scion.jpan.internal.util.Config;
 import org.scion.jpan.internal.util.HttpEndpoint;
+import org.scion.jpan.internal.util.ProtoHttp;
 import org.scion.jpan.proto.endhost.Segments;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -67,16 +68,10 @@ public class PathServiceRpc {
           new Request.Builder()
               .url(baseUrl + "/" + Config.getNApiSegmentServiceName())
               .addHeader("Content-type", "application/proto");
-      String apiAuthToken = localAS.getSnapTokenSource().getToken();
+      String apiAuthToken =
+          ProtoHttp.tokenIfHttps(baseUrl, localAS.getSnapTokenSource().getToken());
       if (apiAuthToken != null && !apiAuthToken.isEmpty()) {
-        if (baseUrl.startsWith("https://")) {
-          requestBuilder.addHeader("Authorization", "Bearer " + apiAuthToken);
-        } else {
-          // Never send the SNAP bearer token over a plaintext connection: an on-path observer
-          // could capture and replay it against the control service.
-          LOG.info(
-              "Not sending SNAP auth token to insecure (non-https) control service: {}", baseUrl);
-        }
+        requestBuilder.addHeader("Authorization", "Bearer " + apiAuthToken);
       }
       Request request =
           requestBuilder

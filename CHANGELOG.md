@@ -282,6 +282,12 @@ TODO Snap
   argument `SnapUnderlay`; the remaining `ScionDatagramChannel` constructor is no longer
   deprecated and uses SNAP when the service has a SNAP data plane.
   [#338](https://github.com/scionproto-contrib/jpan/pull/338)
+- SNAP: a data plane without a static key is rejected when the service is created, not when the
+  first channel is opened. The endhost API, endhost API discovery, SNAP control and AA clients
+  share one HTTP helper (`ProtoHttp`) with one connection pool; `LocalAsFromPathService` and
+  `EndhostApiDiscoveryClient` no longer create a new connection pool and dispatcher per request.
+  Smaller cleanups in `SnapTunnel`, `UdpUnderlay` and visibility of SNAP internals.
+  [#TBD](https://github.com/scionproto-contrib/jpan/pull/TBD)
 
 ## [0.8.2] - 2026-11-17
 

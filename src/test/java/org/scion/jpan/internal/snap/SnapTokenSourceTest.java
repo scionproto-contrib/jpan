@@ -48,7 +48,7 @@ class SnapTokenSourceTest {
   @Test
   void nonJwtToken_isNotRenewed() throws IOException {
     try (MockSnapApiTokenService aa = MockSnapApiTokenService.start()) {
-      String initial = AAClient.fetchAll(KEY, aa.getBaseUrl()).snapToken;
+      String initial = AAClient.fetch(KEY, aa.getBaseUrl()).snapToken;
       SnapTokenSource source = SnapTokenSource.fromApiKey(KEY, aa.getBaseUrl(), initial);
       try {
         assertEquals(initial, source.getToken());
@@ -62,7 +62,7 @@ class SnapTokenSourceTest {
   @Test
   void tokenIsRenewedBeforeExpiry_andListenersAreCalled() throws IOException {
     try (MockSnapApiTokenService aa = MockSnapApiTokenService.startWithJwt(3)) {
-      String initial = AAClient.fetchAll(KEY, aa.getBaseUrl()).snapToken;
+      String initial = AAClient.fetch(KEY, aa.getBaseUrl()).snapToken;
       SnapTokenSource source = SnapTokenSource.fromApiKey(KEY, aa.getBaseUrl(), initial);
       AtomicInteger renewals = new AtomicInteger();
       source.addRenewalListener(renewals::incrementAndGet);
@@ -85,7 +85,7 @@ class SnapTokenSourceTest {
     try (MockSnapApiTokenService aa = MockSnapApiTokenService.startWithJwt(2);
         MockSnapService snap = MockSnapService.start(MockSnapService.ADDRESS)) {
       snap.rejectExpiredJwt();
-      String initial = AAClient.fetchAll(KEY, aa.getBaseUrl()).snapToken;
+      String initial = AAClient.fetch(KEY, aa.getBaseUrl()).snapToken;
       SnapTokenSource source = SnapTokenSource.fromApiKey(KEY, aa.getBaseUrl(), initial);
       try {
         SnapControlClient client = new SnapControlClient(snap.getControlUrl(), source);
@@ -108,7 +108,7 @@ class SnapTokenSourceTest {
   @Test
   void renewalFailure_isRetried() throws IOException {
     try (MockSnapApiTokenService aa = MockSnapApiTokenService.startWithJwt(2)) {
-      String initial = AAClient.fetchAll(KEY, aa.getBaseUrl()).snapToken;
+      String initial = AAClient.fetch(KEY, aa.getBaseUrl()).snapToken;
       aa.failNextRequests(2);
       SnapTokenSource source = SnapTokenSource.fromApiKey(KEY, aa.getBaseUrl(), initial, 100);
       try {
@@ -125,7 +125,7 @@ class SnapTokenSourceTest {
   @Test
   void close_stopsRenewal() throws IOException, InterruptedException {
     try (MockSnapApiTokenService aa = MockSnapApiTokenService.startWithJwt(1)) {
-      String initial = AAClient.fetchAll(KEY, aa.getBaseUrl()).snapToken;
+      String initial = AAClient.fetch(KEY, aa.getBaseUrl()).snapToken;
       SnapTokenSource source = SnapTokenSource.fromApiKey(KEY, aa.getBaseUrl(), initial);
       source.close();
       Thread.sleep(1500);

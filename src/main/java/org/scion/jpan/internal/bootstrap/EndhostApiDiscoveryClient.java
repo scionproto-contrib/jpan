@@ -17,13 +17,9 @@ package org.scion.jpan.internal.bootstrap;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
-import okhttp3.OkHttpClient;
-import okhttp3.Request;
-import okhttp3.RequestBody;
-import okhttp3.Response;
-import okhttp3.ResponseBody;
 import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.internal.util.HttpEndpoint;
+import org.scion.jpan.internal.util.ProtoHttp;
 import org.scion.jpan.proto.endhost.discovery.DiscoveryService;
 
 /**
@@ -47,23 +43,15 @@ public final class EndhostApiDiscoveryClient {
    */
   public static List<String> discoverEndhostApis(String discoveryEndpoint) {
     String baseUrl = HttpEndpoint.normalizeBaseUrl(discoveryEndpoint, "https");
-    OkHttpClient httpClient = new OkHttpClient();
-    RequestBody requestBody =
-        RequestBody.create(
-            DiscoveryService.RpcGetEndhostApisRequest.newBuilder().build().toByteArray());
-    Request request =
-        new Request.Builder()
-            .url(baseUrl + SERVICE_PATH + GET_ENDHOST_APIS_PATH)
-            .addHeader("Content-type", "application/proto")
-            .post(requestBody)
-            .build();
-    try (Response response = httpClient.newCall(request).execute()) {
-      ResponseBody body = response.body();
-      if (!response.isSuccessful() || body == null) {
-        throw new IOException("Unexpected code " + response.code() + ": " + response.message());
-      }
+    try {
+      byte[] response =
+          ProtoHttp.post(
+              ProtoHttp.newClient(),
+              baseUrl + SERVICE_PATH + GET_ENDHOST_APIS_PATH,
+              DiscoveryService.RpcGetEndhostApisRequest.getDefaultInstance().toByteArray(),
+              null);
       DiscoveryService.RpcGetEndhostApisResponse parsed =
-          DiscoveryService.RpcGetEndhostApisResponse.newBuilder().mergeFrom(body.bytes()).build();
+          DiscoveryService.RpcGetEndhostApisResponse.newBuilder().mergeFrom(response).build();
       List<String> addresses = new ArrayList<>();
       for (DiscoveryService.RpcEndhostApiGroup group : parsed.getGroupsList()) {
         for (DiscoveryService.RpcEndhostApiInfo api : group.getApisList()) {

@@ -49,6 +49,14 @@ final class SnapSession {
   }
 
   /**
+   * @param nowNanos the current time of the clock that {@code establishedAtNanos} is taken from
+   * @return how long ago this session was established
+   */
+  long ageNanos(long nowNanos) {
+    return nowNanos - establishedAtNanos;
+  }
+
+  /**
    * @return the WireGuard data packet carrying {@code plaintext}; an empty plaintext is a
    *     keepalive.
    */

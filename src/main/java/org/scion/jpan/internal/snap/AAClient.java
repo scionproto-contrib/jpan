@@ -15,26 +15,13 @@
 package org.scion.jpan.internal.snap;
 
 import java.io.IOException;
-import okhttp3.OkHttpClient;
-import okhttp3.Request;
-import okhttp3.RequestBody;
-import okhttp3.Response;
-import okhttp3.ResponseBody;
-import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.internal.util.HttpEndpoint;
+import org.scion.jpan.internal.util.ProtoHttp;
 import org.scion.jpan.proto.snap.aa.AuthServiceOuterClass;
 
 public class AAClient {
 
   private AAClient() {}
-
-  public static Result fetchAll(String apiKey, String serverUrl) {
-    try {
-      return fetch(apiKey, serverUrl);
-    } catch (IOException e) {
-      throw new ScionRuntimeException(e);
-    }
-  }
 
   public static Result fetch(String apiKey, String serverUrl) throws IOException {
     String baseUrl = HttpEndpoint.normalizeBaseUrl(serverUrl, "https");
@@ -44,36 +31,29 @@ public class AAClient {
             .setDeviceId("jpan-app")
             .setRequestedValidity(0)
             .build();
-    RequestBody body = RequestBody.create(request.toByteArray());
-    Request httpRequest =
-        new Request.Builder()
-            .url(baseUrl + "/anapaya.aa.v1.AuthService/AuthenticateByKey")
-            .addHeader("Content-type", "application/proto")
-            .post(body)
-            .build();
-    OkHttpClient client =
-        new OkHttpClient.Builder()
-            .connectionPool(SnapControlClient.CONNECTION_POOL)
-            .dispatcher(SnapControlClient.DISPATCHER)
-            .build();
-    try (Response response = client.newCall(httpRequest).execute()) {
-      ResponseBody responseBody = response.body();
-      if (!response.isSuccessful() || responseBody == null) {
-        throw new IOException("AA auth failed: " + response.code() + " " + response.message());
-      }
-      AuthServiceOuterClass.AuthenticateByKeyResponse parsed =
-          AuthServiceOuterClass.AuthenticateByKeyResponse.newBuilder()
-              .mergeFrom(responseBody.bytes())
-              .build();
-      String discoveryUrl = null;
-      if (parsed.hasMetadata() && parsed.getMetadata().hasEndhostApiDiscoveryUrl()) {
-        String url = parsed.getMetadata().getEndhostApiDiscoveryUrl();
-        if (!url.isEmpty()) {
-          discoveryUrl = url;
-        }
-      }
-      return new Result(parsed.getSnapToken(), discoveryUrl);
+    byte[] responseBytes;
+    try {
+      responseBytes =
+          ProtoHttp.post(
+              ProtoHttp.newClient(),
+              baseUrl + "/anapaya.aa.v1.AuthService/AuthenticateByKey",
+              request.toByteArray(),
+              null);
+    } catch (IOException e) {
+      throw new IOException("AA auth failed: " + e.getMessage(), e);
     }
+    AuthServiceOuterClass.AuthenticateByKeyResponse parsed =
+        AuthServiceOuterClass.AuthenticateByKeyResponse.newBuilder()
+            .mergeFrom(responseBytes)
+            .build();
+    String discoveryUrl = null;
+    if (parsed.hasMetadata() && parsed.getMetadata().hasEndhostApiDiscoveryUrl()) {
+      String url = parsed.getMetadata().getEndhostApiDiscoveryUrl();
+      if (!url.isEmpty()) {
+        discoveryUrl = url;
+      }
+    }
+    return new Result(parsed.getSnapToken(), discoveryUrl);
   }
 
   public static final class Result {

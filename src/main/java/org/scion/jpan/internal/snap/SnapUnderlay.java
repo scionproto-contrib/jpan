@@ -19,7 +19,6 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.channels.DatagramChannel;
-import java.util.Arrays;
 import org.scion.jpan.Path;
 import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.internal.Underlay;
@@ -48,10 +47,9 @@ public final class SnapUnderlay implements Underlay {
     if (!Config.isUnderlaySnapAllowed()) {
       return null;
     }
-    if (dp == null || dp.getSnapStaticX25519() == null) {
+    if (dp == null) {
       if (Config.getUnderlayMode() == Config.UnderlayMode.SNAP) {
-        throw new ScionRuntimeException(
-            "SNAP mode requested but no SNAP dataplane/static key available");
+        throw new ScionRuntimeException("SNAP mode requested but no SNAP data plane available");
       }
       // mode=auto: no SNAP dataplane was resolved (see
       // ScionService.initializeSnapDataPlaneIfEnabled) -- fall back to plain UDP instead of
@@ -60,7 +58,7 @@ public final class SnapUnderlay implements Underlay {
     }
 
     return SnapUnderlay.create(
-        channel, dp.getAddress(), Arrays.copyOf(dp.getSnapStaticX25519(), 32), dp.getIdentity());
+        channel, dp.getAddress(), dp.getSnapStaticX25519(), dp.getIdentity());
   }
 
   /**
@@ -87,7 +85,7 @@ public final class SnapUnderlay implements Underlay {
    */
   @Override
   public DatagramChannel channel() {
-    return tunnel.transportChannel();
+    return tunnel.channel();
   }
 
   @Override

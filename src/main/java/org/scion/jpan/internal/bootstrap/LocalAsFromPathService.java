@@ -17,15 +17,11 @@ package org.scion.jpan.internal.bootstrap;
 import java.io.IOException;
 import java.util.*;
 import java.util.stream.Collectors;
-import okhttp3.OkHttpClient;
-import okhttp3.Request;
-import okhttp3.RequestBody;
-import okhttp3.Response;
-import okhttp3.ResponseBody;
 import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.internal.snap.SnapTokenSource;
 import org.scion.jpan.internal.util.Config;
 import org.scion.jpan.internal.util.HttpEndpoint;
+import org.scion.jpan.internal.util.ProtoHttp;
 import org.scion.jpan.proto.endhost.Underlays;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -164,37 +160,13 @@ public class LocalAsFromPathService {
 
   private static Underlays.ListUnderlaysResponse query(String apiAddress, String apiAuthToken)
       throws IOException {
-    OkHttpClient httpClient = new OkHttpClient();
-    Underlays.ListUnderlaysRequest protoRequest =
-        Underlays.ListUnderlaysRequest.newBuilder().build();
-    RequestBody requestBody = RequestBody.create(protoRequest.toByteArray());
-
     String baseUrl = HttpEndpoint.normalizeBaseUrl(apiAddress, "http");
-    Request.Builder requestBuilder =
-        new Request.Builder()
-            .url(baseUrl + "/scion.endhost.v1.UnderlayService/ListUnderlays")
-            .addHeader("Content-type", "application/proto");
-    if (apiAuthToken != null && !apiAuthToken.isEmpty()) {
-      if (baseUrl.startsWith("https://")) {
-        requestBuilder.addHeader("Authorization", "Bearer " + apiAuthToken);
-      } else {
-        // Never send the SNAP bearer token over a plaintext connection: an on-path observer
-        // could capture and replay it against the endhost API.
-        LOG.info("Not sending SNAP auth token to insecure (non-https) path service: {}", baseUrl);
-      }
-    }
-    Request request =
-        requestBuilder
-            //            .addHeader("User-Agent", "OkHttp Bot")
-            .post(requestBody)
-            .build();
-
-    try (Response response = httpClient.newCall(request).execute()) {
-      ResponseBody body = response.body();
-      if (!response.isSuccessful() || body == null) {
-        throw new IOException("Unexpected code " + response.code() + ": " + response.message());
-      }
-      return Underlays.ListUnderlaysResponse.newBuilder().mergeFrom(body.bytes()).build();
-    }
+    byte[] response =
+        ProtoHttp.post(
+            ProtoHttp.newClient(),
+            baseUrl + "/scion.endhost.v1.UnderlayService/ListUnderlays",
+            Underlays.ListUnderlaysRequest.getDefaultInstance().toByteArray(),
+            ProtoHttp.tokenIfHttps(baseUrl, apiAuthToken));
+    return Underlays.ListUnderlaysResponse.newBuilder().mergeFrom(response).build();
   }
 }

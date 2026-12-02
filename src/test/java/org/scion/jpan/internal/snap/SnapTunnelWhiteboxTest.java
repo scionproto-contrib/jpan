@@ -129,7 +129,7 @@ class SnapTunnelWhiteboxTest {
 
     // Well-formed data packet, but addressed to a receiver index that cannot possibly be this
     // session's -- the check must reject it before ever touching AEAD.
-    byte[] fakePacket = WireGuardPacket.buildDataPacket(Integer.MAX_VALUE, 0, new byte[16]);
+    byte[] fakePacket = WireGuardPacket.newDataPacket(Integer.MAX_VALUE, 0, 16);
     assertNull(session.decrypt(fakePacket));
   }
 
@@ -143,7 +143,7 @@ class SnapTunnelWhiteboxTest {
     // the wire directly, then corrupt only the ciphertext -- proving that the AEAD check itself,
     // not the receiver-index check above, is what rejects the tampered packet.
     ByteBuffer raw = ByteBuffer.allocate(4096);
-    InetSocketAddress from = (InetSocketAddress) session.transportChannel().receive(raw);
+    InetSocketAddress from = (InetSocketAddress) session.channel().receive(raw);
     assertNotNull(from, "expected the mock's encrypted reply on the wire");
     raw.flip();
     byte[] tampered = new byte[raw.remaining()];
@@ -179,8 +179,7 @@ class SnapTunnelWhiteboxTest {
     session.awaitReadable(2000);
     assertNotNull(session.receivePacket(ByteBuffer.allocate(1024)));
 
-    InetSocketAddress tunnelLocalAddr =
-        (InetSocketAddress) session.transportChannel().getLocalAddress();
+    InetSocketAddress tunnelLocalAddr = (InetSocketAddress) session.channel().getLocalAddress();
     try (DatagramChannel spoofer = DatagramChannel.open(StandardProtocolFamily.INET)) {
       spoofer.send(ByteBuffer.wrap(new byte[] {9, 9, 9, 9}), tunnelLocalAddr);
       session.awaitReadable(2000);
@@ -202,9 +201,8 @@ class SnapTunnelWhiteboxTest {
     // source-address check, but decrypt() must reject it (receiver-index mismatch here, though any
     // decrypt() failure exercises the same "skip and keep looking" branch) rather than delivering
     // it or throwing.
-    InetSocketAddress tunnelLocalAddr =
-        (InetSocketAddress) session.transportChannel().getLocalAddress();
-    byte[] garbage = WireGuardPacket.buildDataPacket(Integer.MAX_VALUE, 0, new byte[16]);
+    InetSocketAddress tunnelLocalAddr = (InetSocketAddress) session.channel().getLocalAddress();
+    byte[] garbage = WireGuardPacket.newDataPacket(Integer.MAX_VALUE, 0, 16);
     mockSnapService.sendRawFromDataplane(garbage, tunnelLocalAddr);
     session.awaitReadable(2000);
 
