@@ -89,12 +89,6 @@ final class WireGuardPacket {
   /** Length of the header of a data packet, i.e. the offset of the ciphertext. */
   static final int DATA_HEADER_LEN = 16;
 
-  static byte[] buildDataPacket(int receiverIndex, long counter, byte[] ciphertext) {
-    byte[] packet = newDataPacket(receiverIndex, counter, ciphertext.length);
-    System.arraycopy(ciphertext, 0, packet, DATA_HEADER_LEN, ciphertext.length);
-    return packet;
-  }
-
   /**
    * @return a data packet with the header set and room for {@code ciphertextLen} bytes of
    *     ciphertext at {@link #DATA_HEADER_LEN}, so that it can be encrypted in place.

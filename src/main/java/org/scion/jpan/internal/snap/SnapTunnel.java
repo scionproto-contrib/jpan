@@ -158,6 +158,9 @@ final class SnapTunnel {
   private byte[] cookie;
   private long cookieReceivedNanos;
 
+  // Whether checkIPv4Bound() has seen the bound underlay. Only accessed under the instance lock.
+  private boolean underlayFamilyChecked;
+
   // Emulated blocking mode for receivePacket() -- see configureBlocking(). The real underlay
   // channel always stays non-blocking at the OS/NIO level; this only controls whether
   // receivePacket() waits (via the selector) instead of returning null immediately.
@@ -235,7 +238,7 @@ final class SnapTunnel {
    * directly -- use {@link #sendPacket}/{@link #receivePacket}, which handle encryption; this is
    * only a readiness signal.
    */
-  DatagramChannel transportChannel() {
+  DatagramChannel channel() {
     return underlay;
   }
 
@@ -345,7 +348,7 @@ final class SnapTunnel {
     ensureOpen();
     SnapSession session = sessions.current;
     if (session != null) {
-      long ageNanos = nanoClock.getAsLong() - session.establishedAtNanos;
+      long ageNanos = session.ageNanos(nanoClock.getAsLong());
       if (ageNanos < REJECT_AFTER_NANOS) {
         if (ageNanos >= REKEY_AFTER_NANOS) {
           requestRenewal();
@@ -413,7 +416,7 @@ final class SnapTunnel {
     ensureOpen();
     SnapSession session = sessions.current;
     if (session != null) {
-      long ageNanos = nanoClock.getAsLong() - session.establishedAtNanos;
+      long ageNanos = session.ageNanos(nanoClock.getAsLong());
       if (ageNanos < REKEY_AFTER_NANOS) {
         return;
       }
@@ -563,6 +566,9 @@ final class SnapTunnel {
   }
 
   private void checkIPv4Bound() throws IOException {
+    if (underlayFamilyChecked) {
+      return;
+    }
     // The send of the handshake init implicitly binds an unbound channel -- this is the first point
     // where a caller-supplied (or platform-default-opened) channel's actually resolved address
     // family is knowable, since a family-unspecified DatagramChannel does not reliably expose what
@@ -570,12 +576,17 @@ final class SnapTunnel {
     // SNAP's dataplane is IPv4-only, so failing fast here with a clear error beats silently waiting
     // out the receive-timeout for a handshake response that an IPv6-bound socket will never see.
     InetSocketAddress boundAddress = (InetSocketAddress) underlay.getLocalAddress();
-    if (boundAddress != null && boundAddress.getAddress() instanceof Inet6Address) {
+    if (boundAddress == null) {
+      return;
+    }
+    if (boundAddress.getAddress() instanceof Inet6Address) {
       throw new SnapHandshakeException(
           "SNAP requires an IPv4 socket, but the underlay channel is bound to " + boundAddress,
           true,
           null);
     }
+    // The address family of a bound channel does not change.
+    underlayFamilyChecked = true;
   }
 
   /**
@@ -804,7 +815,7 @@ final class SnapTunnel {
     if (session == null) {
       return intervalNanos;
     }
-    if (nanoClock.getAsLong() - session.establishedAtNanos >= REKEY_AFTER_NANOS) {
+    if (session.ageNanos(nanoClock.getAsLong()) >= REKEY_AFTER_NANOS) {
       // Only sendPacket() and the start of receivePacket() request a renewal. A receive-only
       // application, e.g. one blocked in receivePacket(), never does, so without this the session
       // would expire and the keepalives would be sent with keys the data plane rejects. The
@@ -853,7 +864,7 @@ final class SnapTunnel {
     }
     if (prev != null
         && packet.receiverIndex == prev.localIndex
-        && nanoClock.getAsLong() - prev.establishedAtNanos < REJECT_AFTER_NANOS) {
+        && prev.ageNanos(nanoClock.getAsLong()) < REJECT_AFTER_NANOS) {
       return prev.decrypt(packet);
     }
     log.debug(

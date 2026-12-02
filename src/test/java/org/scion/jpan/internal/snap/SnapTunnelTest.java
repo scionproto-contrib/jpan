@@ -161,8 +161,7 @@ class SnapTunnelTest {
     // An on-path attacker re-injects the captured packet from the dataplane address.
     InetSocketAddress client =
         new InetSocketAddress(
-            "127.0.0.1",
-            ((InetSocketAddress) session.transportChannel().getLocalAddress()).getPort());
+            "127.0.0.1", ((InetSocketAddress) session.channel().getLocalAddress()).getPort());
     mockSnapService.sendRawFromDataplane(mockSnapService.getLastDataReply(), client);
     session.awaitReadable(2000);
 

@@ -26,7 +26,7 @@ class AAClientTest {
   void fetchSnapTokenWithMetadata_noMetadata_discoveryUrlIsNull() throws IOException {
     try (MockSnapApiTokenService aaService = MockSnapApiTokenService.start()) {
       AAClient.Result result =
-          AAClient.fetchAll(MockSnapApiTokenService.API_KEY, aaService.getBaseUrl());
+          AAClient.fetch(MockSnapApiTokenService.API_KEY, aaService.getBaseUrl());
 
       assertEquals(MockSnapApiTokenService.SNAP_TOKEN, result.snapToken);
       assertNull(result.endhostApiDiscoveryUrl);
@@ -38,7 +38,7 @@ class AAClientTest {
     String discoveryUrl = "https://discovery.example.com:5001";
     try (MockSnapApiTokenService aaService = MockSnapApiTokenService.start(discoveryUrl)) {
       AAClient.Result result =
-          AAClient.fetchAll(MockSnapApiTokenService.API_KEY, aaService.getBaseUrl());
+          AAClient.fetch(MockSnapApiTokenService.API_KEY, aaService.getBaseUrl());
 
       assertEquals(MockSnapApiTokenService.SNAP_TOKEN, result.snapToken);
       assertEquals(discoveryUrl, result.endhostApiDiscoveryUrl);
@@ -50,7 +50,7 @@ class AAClientTest {
     try (MockSnapApiTokenService aaService =
         MockSnapApiTokenService.start("https://discovery.example.com:5001")) {
       String token =
-          AAClient.fetchAll(MockSnapApiTokenService.API_KEY, aaService.getBaseUrl()).snapToken;
+          AAClient.fetch(MockSnapApiTokenService.API_KEY, aaService.getBaseUrl()).snapToken;
 
       assertEquals(MockSnapApiTokenService.SNAP_TOKEN, token);
     }

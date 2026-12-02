@@ -17,7 +17,6 @@ package org.scion.jpan.internal.snap;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
@@ -162,7 +161,7 @@ public final class SnapTokenSource {
     String newToken;
     try {
       newToken = AAClient.fetch(apiKey, serverUrl).snapToken;
-    } catch (IOException | RuntimeException e) {
+    } catch (RuntimeException e) {
       LOG.warn("Renewing SNAP token failed, retrying in {} ms: {}", retryDelayMillis, e.toString());
       schedule(retryDelayMillis);
       return;

@@ -19,6 +19,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.channels.DatagramChannel;
+import java.util.concurrent.atomic.AtomicReference;
 import org.scion.jpan.internal.NatMapping;
 import org.scion.jpan.internal.Underlay;
 import org.scion.jpan.internal.header.PathRawParserLight;
@@ -32,8 +33,8 @@ final class UdpUnderlay implements Underlay {
 
   private final ScionService service;
   private final DatagramChannel channel;
-  // Guarded by `this`.
-  private NatMapping natMapping;
+  // Created lazily.
+  private final AtomicReference<NatMapping> natMapping = new AtomicReference<>();
 
   /**
    * @param service the service, or {@code null}
@@ -66,14 +67,20 @@ final class UdpUnderlay implements Underlay {
     }
   }
 
-  private synchronized NatMapping getNatMapping() {
+  private NatMapping getNatMapping() {
+    NatMapping mapping = natMapping.get();
+    if (mapping != null) {
+      return mapping;
+    }
     if (service == null) {
       throw new IllegalStateException("This operation requires a ScionService.");
     }
-    if (natMapping == null) {
-      natMapping = service.getNatMapping(channel);
+    synchronized (natMapping) {
+      if (natMapping.get() == null) {
+        natMapping.set(service.getNatMapping(channel));
+      }
     }
-    return natMapping;
+    return natMapping.get();
   }
 
   @Override
@@ -112,9 +119,10 @@ final class UdpUnderlay implements Underlay {
   }
 
   @Override
-  public synchronized void onPacketReceived(InetSocketAddress srcAddress) {
-    if (natMapping != null) {
-      natMapping.touch(srcAddress);
+  public void onPacketReceived(InetSocketAddress srcAddress) {
+    NatMapping mapping = natMapping.get();
+    if (mapping != null) {
+      mapping.touch(srcAddress);
     }
   }
 
@@ -144,10 +152,9 @@ final class UdpUnderlay implements Underlay {
 
   @Override
   public void close() throws IOException {
-    synchronized (this) {
-      if (natMapping != null) {
-        natMapping.close();
-      }
+    NatMapping mapping = natMapping.get();
+    if (mapping != null) {
+      mapping.close();
     }
     channel.disconnect();
     channel.close();

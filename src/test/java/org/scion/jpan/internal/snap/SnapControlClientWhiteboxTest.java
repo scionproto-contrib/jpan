@@ -170,6 +170,23 @@ class SnapControlClientWhiteboxTest {
     assertNull(client.getDataPlaneAddress());
   }
 
+  @Test
+  void getDataPlaneAddress_missingStaticKey_returnsNull() throws Exception {
+    // Without the data plane's static key, no tunnel can be established.
+    server = new MockWebServer();
+    ControlService.GetSnapDataPlaneAddressResponse noKey =
+        ControlService.GetSnapDataPlaneAddressResponse.newBuilder()
+            .setAddress("127.0.0.1:12345")
+            .build();
+    server.enqueue(protoResponse(noKey.toByteArray()));
+    server.start();
+
+    SnapControlClient client =
+        new SnapControlClient("http://" + server.getHostName() + ":" + server.getPort(), null);
+
+    assertNull(client.getDataPlaneAddress());
+  }
+
   // -------------------------------------------------------------------------
   // registerSnapTunIdentity()
   // -------------------------------------------------------------------------
