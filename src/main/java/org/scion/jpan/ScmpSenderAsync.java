@@ -29,7 +29,6 @@ import org.scion.jpan.internal.header.HeaderConstants;
 import org.scion.jpan.internal.header.PathHeaderParser;
 import org.scion.jpan.internal.header.ScionHeaderParser;
 import org.scion.jpan.internal.header.ScmpParser;
-import org.scion.jpan.internal.snap.SnapUnderlay;
 import org.scion.jpan.internal.util.ByteUtil;
 import org.scion.jpan.selectors.PathSelectorNull;
 import org.slf4j.Logger;
@@ -209,17 +208,12 @@ public class ScmpSenderAsync implements AutoCloseable {
         ScionService service, Integer port, java.nio.channels.DatagramChannel channel) {
       // We provide the no-op PathSelector. SCMP channels are never connected, so the
       // PathSelector will never be used.
-      super(
-          service,
-          channel,
-          PathSelectorNull.instance(),
-          PathSelectorNull.Factory.instance(),
-          SnapUnderlay.tryCreate(service.getSnapDataPlane(), channel));
+      super(service, channel, PathSelectorNull.instance(), PathSelectorNull.Factory.instance());
 
       try {
         // selector
-        // Note: in SNAP mode, `channel` here is the same real channel SnapUnderlay uses for
-        // I/O (see SnapUnderlay.channel()), so registering it is correct either way.
+        // In SNAP mode, this is the channel of the SNAP tunnel; it only signals readiness, the
+        // packets are read through the tunnel (see receiveUnderlay()).
         this.selector = super.channel().provider().openSelector();
         super.channel().configureBlocking(false);
         super.channel().register(this.selector, SelectionKey.OP_READ);

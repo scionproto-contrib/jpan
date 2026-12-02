@@ -67,29 +67,46 @@ abstract class AbstractScionChannel<C extends AbstractScionChannel<?>> implement
       java.nio.channels.DatagramChannel channel,
       PathSelector connectSelector,
       PathSelectorFactory pathSelectorFactory) {
-    this(service, channel, connectSelector, pathSelectorFactory, null);
+    this(service, createUnderlay(service, channel), connectSelector, pathSelectorFactory);
   }
 
-  protected AbstractScionChannel(
+  /** For channels that always use plain UDP, see {@link #createUdpUnderlay}. */
+  AbstractScionChannel(
       ScionService service,
-      java.nio.channels.DatagramChannel channel,
+      Underlay underlay,
       PathSelector connectSelector,
-      PathSelectorFactory pathSelectorFactory,
-      SnapUnderlay snapUnderlay) {
-    if (snapUnderlay != null && channel != null && channel != snapUnderlay.channel()) {
-      throw new ScionRuntimeException("Transport channel must be the same as SNAP channel");
-    }
-    try {
-      this.underlay = snapUnderlay != null ? snapUnderlay : new UdpUnderlay(service, channel);
-    } catch (IOException e) {
-      throw new ScionRuntimeException(e);
-    }
+      PathSelectorFactory pathSelectorFactory) {
+    this.underlay = underlay;
     this.channel = underlay.channel();
     this.service = service;
     this.bufferReceive = ByteBuffer.allocateDirect(2000);
     this.bufferSend = ByteBuffer.allocateDirect(2000);
     this.pathSelectorForConnect = connectSelector;
     this.pathSelectorFactory = pathSelectorFactory;
+  }
+
+  /**
+   * Uses a SNAP tunnel if the service has a SNAP data plane (and SNAP is allowed), otherwise plain
+   * UDP.
+   *
+   * @param channel the channel to use, or {@code null} for a new one
+   */
+  private static Underlay createUnderlay(ScionService service, DatagramChannel channel) {
+    if (service != null) {
+      SnapUnderlay snap = SnapUnderlay.tryCreate(service.getSnapDataPlane(), channel);
+      if (snap != null) {
+        return snap;
+      }
+    }
+    return createUdpUnderlay(service, channel);
+  }
+
+  static Underlay createUdpUnderlay(ScionService service, DatagramChannel channel) {
+    try {
+      return new UdpUnderlay(service, channel);
+    } catch (IOException e) {
+      throw new ScionRuntimeException(e);
+    }
   }
 
   protected void configureBlocking(boolean block) throws IOException {

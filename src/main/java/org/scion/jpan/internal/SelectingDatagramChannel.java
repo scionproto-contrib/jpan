@@ -24,7 +24,6 @@ import java.util.Iterator;
 import org.scion.jpan.*;
 import org.scion.jpan.internal.header.HeaderConstants;
 import org.scion.jpan.internal.header.ScionHeaderParser;
-import org.scion.jpan.internal.snap.SnapUnderlay;
 import org.scion.jpan.selectors.PathSelector;
 import org.scion.jpan.selectors.PathSelectorFactory;
 import org.scion.jpan.selectors.PathSelectorNull;
@@ -47,13 +46,12 @@ public class SelectingDatagramChannel extends ScionDatagramChannel {
       ScionService service,
       DatagramChannel channel,
       PathSelector connectSelector,
-      PathSelectorFactory factory,
-      SnapUnderlay snapUnderlay)
+      PathSelectorFactory factory)
       throws IOException {
-    super(service, channel, connectSelector, factory, snapUnderlay);
+    super(service, channel, connectSelector, factory);
 
     // selector
-    this.selector = channel.provider().openSelector();
+    this.selector = super.channel().provider().openSelector();
     super.channel().configureBlocking(false);
     super.channel().register(selector, SelectionKey.OP_READ);
   }
@@ -137,19 +135,6 @@ public class SelectingDatagramChannel extends ScionDatagramChannel {
         service = Scion.defaultService();
       }
 
-      SnapUnderlay snap = null;
-      if (service != null) {
-        snap = SnapUnderlay.tryCreate(service.getSnapDataPlane(), channel);
-        if (snap != null) {
-          // SNAP creates a channel if the incoming channel was 'null'.
-          channel = snap.channel();
-        }
-      }
-
-      if (channel == null) {
-        channel = java.nio.channels.DatagramChannel.open();
-      }
-
       if (selector == null) {
         if (service == null) {
           selector = PathSelectorNull.instance();
@@ -166,7 +151,7 @@ public class SelectingDatagramChannel extends ScionDatagramChannel {
         }
       }
 
-      return new SelectingDatagramChannel(service, channel, selector, factory, snap);
+      return new SelectingDatagramChannel(service, channel, selector, factory);
     }
   }
 }

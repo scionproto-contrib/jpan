@@ -101,7 +101,12 @@ public class ScmpResponder implements AutoCloseable {
     protected InternalChannel(ScionService service, int port, DatagramChannel channel, Shim shim) {
       // We provide the no-op PathSelector. SCMP channels are never connected, so the
       // PathSelector will never be used.
-      super(service, channel, PathSelectorNull.instance(), PathSelectorNull.Factory.instance());
+      // The responder always uses plain UDP, also if the service has a SNAP data plane.
+      super(
+          service,
+          createUdpUnderlay(service, channel),
+          PathSelectorNull.instance(),
+          PathSelectorNull.Factory.instance());
       this.shim = shim;
       this.port = port;
       try {

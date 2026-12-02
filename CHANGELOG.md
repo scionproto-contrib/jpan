@@ -277,6 +277,11 @@ TODO Snap
 - Channels delegate the differences between plain UDP and SNAP to an `Underlay`
   (`UdpUnderlay`, `SnapUnderlay`) instead of checking for SNAP in many places.
   [#337](https://github.com/scionproto-contrib/jpan/pull/337)
+- Channels choose between SNAP and plain UDP in one place (`AbstractScionChannel`) instead of
+  in every builder. `ScionDatagramChannel` and `SelectingDatagramChannel` lose the constructor
+  argument `SnapUnderlay`; the remaining `ScionDatagramChannel` constructor is no longer
+  deprecated and uses SNAP when the service has a SNAP data plane.
+  [#338](https://github.com/scionproto-contrib/jpan/pull/338)
 
 ## [0.8.2] - 2026-11-17
 
