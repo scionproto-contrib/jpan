@@ -19,9 +19,7 @@ import static org.scion.jpan.Constants.*;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
-import java.nio.channels.DatagramChannel;
 import java.util.*;
-import java.util.stream.Collectors;
 import org.scion.jpan.internal.*;
 import org.scion.jpan.internal.bootstrap.DNSHelper;
 import org.scion.jpan.internal.bootstrap.EndhostApiDiscoveryClient;
@@ -573,22 +571,6 @@ public class ScionService {
       LOG.info("Paths found from {} to {}: {}", src, dst, list.size());
     }
     return list;
-  }
-
-  /**
-   * Determine the IPs that should be used as SRC address in a SCION header. These may differ from
-   * the external IP in case we are behind a NAT. The source address should be the NAT mapped
-   * address.
-   *
-   * @param channel channel
-   * @return Mapping of external addresses, potentially one for each border router.
-   */
-  NatMapping getNatMapping(DatagramChannel channel) {
-    List<InetSocketAddress> interfaces =
-        localAS.getBorderRouters().stream()
-            .map(LocalAS.BorderRouter::getInternalAddress)
-            .collect(Collectors.toList());
-    return NatMapping.createMapping(channel, interfaces);
   }
 
   LocalAS.DispatcherPortRange getLocalPortRange() {

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package org.scion.jpan.internal;
+package org.scion.jpan.internal.udp;
 
 import java.io.IOException;
 import java.net.InetAddress;
@@ -22,8 +22,8 @@ import java.nio.channels.DatagramChannel;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
-
 import org.scion.jpan.Path;
+import org.scion.jpan.internal.Underlay;
 import org.scion.jpan.internal.bootstrap.LocalAS;
 import org.scion.jpan.internal.header.PathRawParserLight;
 import org.scion.jpan.internal.header.ScionHeaderParser;
@@ -70,6 +70,13 @@ public final class UdpUnderlay implements Underlay {
     }
   }
 
+  /**
+   * Determine the IPs that should be used as SRC address in a SCION header. These may differ from
+   * the external IP in case we are behind a NAT. The source address should be the NAT mapped
+   * address.
+   *
+   * @return Mapping of external addresses, potentially one for each border router.
+   */
   private NatMapping getNatMapping() {
     NatMapping mapping = natMapping.get();
     if (mapping != null) {
@@ -81,9 +88,9 @@ public final class UdpUnderlay implements Underlay {
     synchronized (natMapping) {
       if (natMapping.get() == null) {
         List<InetSocketAddress> interfaces =
-                localAS.getBorderRouters().stream()
-                        .map(LocalAS.BorderRouter::getInternalAddress)
-                        .collect(Collectors.toList());
+            localAS.getBorderRouters().stream()
+                .map(LocalAS.BorderRouter::getInternalAddress)
+                .collect(Collectors.toList());
         mapping = NatMapping.createMapping(channel, interfaces);
         natMapping.set(mapping);
       }
