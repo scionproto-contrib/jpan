@@ -185,6 +185,9 @@ public class MockNetwork2 implements AutoCloseable {
     System.clearProperty(Constants.PROPERTY_BOOTSTRAP_TOPO_FILE);
     System.clearProperty(Constants.PROPERTY_BOOTSTRAP_PATH_SERVICE);
     System.clearProperty(Constants.PROPERTY_SNAP_CONTROL_PLANE);
+    System.clearProperty(Constants.PROPERTY_SNAP_AUTH_TOKEN);
+    System.clearProperty(Constants.PROPERTY_SNAP_AUTH_SERVICE);
+    System.clearProperty(Constants.PROPERTY_SNAP_AUTH_KEY);
     System.clearProperty(Constants.PROPERTY_UNDERLAY_MODE);
     // Defensive clean up
     ScionService.closeDefault();
@@ -194,6 +197,16 @@ public class MockNetwork2 implements AutoCloseable {
 
   public MockBootstrapServer getTopoServer() {
     return topoServer;
+  }
+
+  /**
+   * Makes the next service bootstrap obtain its SNAP token from {@code aaService} with the API key,
+   * instead of using the explicit token that {@link #startSnap} configures.
+   */
+  public void useSnapApiKey(MockSnapApiTokenService aaService) {
+    System.clearProperty(Constants.PROPERTY_SNAP_AUTH_TOKEN);
+    System.setProperty(Constants.PROPERTY_SNAP_AUTH_SERVICE, aaService.getBaseUrl());
+    System.setProperty(Constants.PROPERTY_SNAP_AUTH_KEY, MockSnapApiTokenService.API_KEY);
   }
 
   /** Non-null only after {@link #startSnap}. */

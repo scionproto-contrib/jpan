@@ -20,10 +20,10 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.Test;
 import org.scion.jpan.testutil.MockSnapApiTokenService;
 import org.scion.jpan.testutil.MockSnapService;
+import org.scion.jpan.testutil.TestUtil;
 
 class SnapTokenSourceTest {
 
@@ -68,7 +68,7 @@ class SnapTokenSourceTest {
       source.addRenewalListener(renewals::incrementAndGet);
       try {
         long expiry = SnapTokenSource.parseJwtExpiryMillis(initial);
-        assertTrue(waitFor(() -> renewals.get() >= 1, 5000));
+        TestUtil.waitFor(() -> renewals.get() >= 1, 5000, "renewal");
         // Renewal must happen before the old token expires
         assertTrue(System.currentTimeMillis() < expiry, "renewed too late");
         String renewed = source.getToken();
@@ -94,7 +94,7 @@ class SnapTokenSourceTest {
 
         // Wait until the initial token has expired
         long expiry = SnapTokenSource.parseJwtExpiryMillis(initial);
-        assertTrue(waitFor(() -> System.currentTimeMillis() > expiry + 200, 5000));
+        TestUtil.waitFor(() -> System.currentTimeMillis() > expiry + 200, 5000, "token expiry");
         assertNotNull(client.getDataPlaneAddress());
         String used = snap.getControlRequestTokens().get(1);
         assertNotEquals(initial, used);
@@ -112,7 +112,7 @@ class SnapTokenSourceTest {
       aa.failNextRequests(2);
       SnapTokenSource source = SnapTokenSource.fromApiKey(KEY, aa.getBaseUrl(), initial, 100);
       try {
-        assertTrue(waitFor(() -> aa.getIssuedTokenCount() >= 2, 5000));
+        TestUtil.waitFor(() -> aa.getIssuedTokenCount() >= 2, 5000, "renewal");
         String renewed = source.getToken();
         assertNotEquals(initial, renewed);
         assertFalse(MockSnapApiTokenService.isExpiredJwt(renewed));
@@ -138,21 +138,5 @@ class SnapTokenSourceTest {
   void staticTokenSource() {
     assertEquals("abc", SnapTokenSource.ofStatic("abc").getToken());
     assertNull(SnapTokenSource.ofStatic(null).getToken());
-  }
-
-  private static boolean waitFor(BooleanSupplier condition, long timeoutMillis) {
-    long end = System.currentTimeMillis() + timeoutMillis;
-    while (System.currentTimeMillis() < end) {
-      if (condition.getAsBoolean()) {
-        return true;
-      }
-      try {
-        Thread.sleep(20);
-      } catch (InterruptedException e) {
-        Thread.currentThread().interrupt();
-        return false;
-      }
-    }
-    return condition.getAsBoolean();
   }
 }

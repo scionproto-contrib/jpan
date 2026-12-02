@@ -22,6 +22,7 @@ import java.net.*;
 import java.nio.ByteBuffer;
 import java.security.KeyStore;
 import java.util.Arrays;
+import java.util.function.BooleanSupplier;
 import okhttp3.tls.HeldCertificate;
 import org.scion.jpan.ScionDatagramChannel;
 import org.scion.jpan.ScionDatagramSocket;
@@ -154,6 +155,21 @@ public class TestUtil {
       Thread.sleep(millis);
     } catch (InterruptedException e) {
       throw new RuntimeException(e);
+    }
+  }
+
+  /**
+   * Polls {@code condition} until it is true.
+   *
+   * @throws AssertionError if it is still false after {@code timeoutMillis}
+   */
+  public static void waitFor(BooleanSupplier condition, long timeoutMillis, String what) {
+    long deadline = System.currentTimeMillis() + timeoutMillis;
+    while (!condition.getAsBoolean()) {
+      if (System.currentTimeMillis() > deadline) {
+        throw new AssertionError("timed out waiting for " + what);
+      }
+      sleep(10);
     }
   }
 

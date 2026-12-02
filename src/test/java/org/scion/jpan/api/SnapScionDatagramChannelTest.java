@@ -17,39 +17,29 @@ package org.scion.jpan.api;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import org.scion.jpan.Constants;
-import org.scion.jpan.Path;
-import org.scion.jpan.Scion;
-import org.scion.jpan.ScionDatagramChannel;
-import org.scion.jpan.ScionService;
-import org.scion.jpan.ScionUtil;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.scion.jpan.*;
 import org.scion.jpan.internal.util.IPHelper;
 import org.scion.jpan.testutil.*;
 
 /**
- * Covers {@link ScionDatagramChannel} wired up for SNAP end-to-end through the real, public {@code
- * ScionDatagramChannel.Builder}, backed by a real (mock) {@link ScionService} pointed at a running
- * {@code MockSnapService} (via {@link MockNetwork2#startSnap}). SNAP is enabled purely via system
- * properties, matching real application configuration, so this also exercises the endhost-API/
- * AA-token bootstrap flow, not just the tunnel crypto.
- *
- * <p>The {@code send_*} tests verify {@code send()} actually delivers data: {@code MockSnapService}
- * relays through a {@link MockEchoServer} -- a plain, non-SNAP UDP echo -- so the sent bytes
- * genuinely leave the tunnel, come back, and are picked up by {@code receive()}. The {@code
- * isBlocking_*} tests cover {@code configureBlocking()}/{@code isBlocking()} on a SNAP channel.
+ * {@link ScionDatagramChannel} with SNAP, configured via system properties ({@link
+ * MockNetwork2#startSnap}). The mock SNAP data plane relays packets to a {@link MockEchoServer}, so
+ * sent data comes back through the tunnel.
  */
 class SnapScionDatagramChannelTest {
 
-  // Same AS as the local client (ASff00_0_112): PathBuilder returns a path with an empty raw path
-  // for same-AS traffic, which is required for the round-trip verification below to work -- see
-  // its comment for why.
-  private static final long DST_IA = ScionUtil.parseIA("1-ff00:0:112");
-  private static final InetSocketAddress DST_ADDRESS = new InetSocketAddress("::1", 12345);
+  // Same AS as the client: the path has an empty raw path, so the echoed packet is a valid reply.
+  static final long DST_IA = ScionUtil.parseIA("1-ff00:0:112");
+  static final InetSocketAddress DST_ADDRESS =
+      new InetSocketAddress(InetAddress.getLoopbackAddress(), 12345);
 
   @AfterEach
   void afterEach() {
@@ -57,134 +47,128 @@ class SnapScionDatagramChannelTest {
   }
 
   @Test
-  void send_installsSnapAssignedSourceAddressAndIsReceivedBack() throws Exception {
+  void send_path_isEchoed() throws Exception {
     try (MockNetwork2 nw = MockNetwork2.startSnap(MockNetwork2.Topology.TINY4B, "ASff00_0_112");
         MockEchoServer mirror = MockEchoServer.start()) {
       nw.getSnapService().relayTo(mirror.getAddress());
-
       ScionService service = Scion.defaultService();
       Path path = service.getPaths(DST_IA, DST_ADDRESS).get(0);
-      assertNotNull(path);
 
       try (ScionDatagramChannel channel =
           ScionDatagramChannel.newBuilder().service(service).open()) {
         assertNull(channel.getOverrideSourceAddress());
-
         byte[] sent = {1, 2, 3};
         channel.send(ByteBuffer.wrap(sent), path);
-
-        // The SNAP tunnel's server-assigned address must be installed as the SCION source
-        // address, not a NAT-mapped/local one.
+        // The source address is the tunnel address assigned by the data plane.
         assertNotNull(channel.getOverrideSourceAddress());
-
-        // And the data must actually have gone somewhere and come back: the mirror server (a
-        // plain, non-SNAP UDP echo) received it and sent it back through the tunnel.
-        byte[] received = TestUtil.receiveWithRetry(channel);
-        assertNotNull(received, "expected the mirrored reply to come back through the SNAP tunnel");
-        assertArrayEquals(sent, received);
+        assertArrayEquals(sent, TestUtil.receiveWithRetry(channel));
       }
     }
   }
 
   @Test
-  void send_withApiKeyAuthFlow_installsSnapAssignedSourceAddressAndIsReceivedBack()
-      throws Exception {
-    // Exercises the full API-key -> AA token -> SNAP control -> handshake chain: setting
-    // PROPERTY_SNAP_AUTH_SERVICE/PROPERTY_SNAP_AUTH_KEY makes Scion.defaultService() fetch a real
-    // token from MockSnapApiTokenService and overwrite PROPERTY_SNAP_AUTH_TOKEN with it, before
-    // falling back to the path service MockNetwork2.startSnap() already configured.
+  void send_withApiKey_isEchoed() throws Exception {
     try (MockNetwork2 nw = MockNetwork2.startSnap(MockNetwork2.Topology.TINY4B, "ASff00_0_112");
         MockSnapApiTokenService aaService = MockSnapApiTokenService.start();
         MockEchoServer mirror = MockEchoServer.start()) {
       nw.getSnapService().relayTo(mirror.getAddress());
-      System.setProperty(Constants.PROPERTY_SNAP_AUTH_SERVICE, aaService.getBaseUrl());
-      System.setProperty(Constants.PROPERTY_SNAP_AUTH_KEY, MockSnapApiTokenService.API_KEY);
-      try {
-        ScionService service = Scion.defaultService();
-        Path path = service.getPaths(DST_IA, DST_ADDRESS).get(0);
-        assertNotNull(path);
+      nw.useSnapApiKey(aaService);
+      ScionService service = Scion.defaultService();
+      assertEquals(1, aaService.getIssuedTokenCount());
+      Path path = service.getPaths(DST_IA, DST_ADDRESS).get(0);
 
-        try (ScionDatagramChannel channel =
-            ScionDatagramChannel.newBuilder().service(service).open()) {
-          byte[] sent = {1, 2, 3};
-          channel.send(ByteBuffer.wrap(sent), path);
-          assertNotNull(channel.getOverrideSourceAddress());
-
-          byte[] received = TestUtil.receiveWithRetry(channel);
-          assertNotNull(
-              received, "expected the mirrored reply to come back through the SNAP tunnel");
-          assertArrayEquals(sent, received);
-        }
-      } finally {
-        System.clearProperty(Constants.PROPERTY_SNAP_AUTH_SERVICE);
-        System.clearProperty(Constants.PROPERTY_SNAP_AUTH_KEY);
+      try (ScionDatagramChannel channel =
+          ScionDatagramChannel.newBuilder().service(service).open()) {
+        byte[] sent = {1, 2, 3};
+        channel.send(ByteBuffer.wrap(sent), path);
+        assertArrayEquals(sent, TestUtil.receiveWithRetry(channel));
       }
+      assertTrue(
+          nw.getSnapService().getControlRequestTokens().stream()
+              .allMatch(MockSnapApiTokenService.SNAP_TOKEN::equals));
     }
   }
 
   @Test
-  void isBlocking_true_read() throws IOException {
-    testBlocking(true, channel -> channel.read(ByteBuffer.allocate(100)));
+  void send_address_isEchoed() throws Exception {
+    // Sending to an address requires the service to look up a path.
+    try (MockNetwork2 nw = MockNetwork2.startSnap(MockNetwork2.Topology.TINY4B, "ASff00_0_112");
+        MockEchoServer mirror = MockEchoServer.start()) {
+      nw.getSnapService().relayTo(mirror.getAddress());
+      ScionService service = Scion.defaultService();
+
+      try (ScionDatagramChannel channel =
+          ScionDatagramChannel.newBuilder().service(service).open()) {
+        channel.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+        ScionSocketAddress dst = PackageVisibilityHelper.toSSA("1-ff00:0:112", DST_ADDRESS);
+        byte[] sent = {1, 2, 3};
+        channel.send(ByteBuffer.wrap(sent), dst);
+        assertNotNull(channel.getOverrideSourceAddress());
+        assertArrayEquals(sent, TestUtil.receiveWithRetry(channel));
+      }
+    }
   }
 
+  /**
+   * Regression test: the response path of a packet with a non-empty path used to be built with the
+   * local border router of the path's last interface, which a SNAP client does not know.
+   */
   @Test
-  void isBlocking_false_read() throws IOException {
-    testBlocking(false, channel -> channel.read(ByteBuffer.allocate(100)));
-  }
+  void receive_withNonEmptyPath_doesNotRequireBorderRouter() throws Exception {
+    try (MockNetwork2 nw = MockNetwork2.startSnap(MockNetwork2.Topology.TINY4B, "ASff00_0_112");
+        MockEchoServer mirror = MockEchoServer.start()) {
+      nw.getSnapService().relayTo(mirror.getAddress());
+      ScionService service = Scion.defaultService();
+      // Remote AS: the echoed path's last hop is an interface of 1-ff00:0:111.
+      Path path = service.getPaths(ScionUtil.parseIA("1-ff00:0:111"), DST_ADDRESS).get(0);
+      assertTrue(path.getRawPath().length > 0);
 
-  @Test
-  void isBlocking_true_receiver() throws IOException {
-    testBlocking(true, channel -> channel.receive(ByteBuffer.allocate(100)));
-  }
-
-  @Test
-  void isBlocking_false_receive() throws IOException {
-    testBlocking(false, channel -> channel.receive(ByteBuffer.allocate(100)));
+      try (ScionDatagramChannel channel =
+          ScionDatagramChannel.newBuilder().service(service).open()) {
+        byte[] sent = {1, 2, 3};
+        channel.send(ByteBuffer.wrap(sent), path);
+        assertArrayEquals(sent, TestUtil.receiveWithRetry(channel));
+      }
+    }
   }
 
   interface ChannelConsumer {
-    void accept(ScionDatagramChannel channel) throws InterruptedException, IOException;
+    void accept(ScionDatagramChannel channel) throws IOException;
   }
 
-  private void testBlocking(boolean isBlocking, ChannelConsumer fn) throws IOException {
+  @ParameterizedTest
+  @CsvSource({"true, true", "false, true", "true, false", "false, false"})
+  void isBlocking(boolean isBlocking, boolean useRead) throws Exception {
+    ChannelConsumer fn =
+        useRead
+            ? channel -> channel.read(ByteBuffer.allocate(100))
+            : channel -> channel.receive(ByteBuffer.allocate(100));
     try (MockNetwork2 nw = MockNetwork2.startSnap(MockNetwork2.Topology.TINY4B, "ASff00_0_112");
-        MockSnapApiTokenService aaService = MockSnapApiTokenService.start();
         MockEchoServer mirror = MockEchoServer.start()) {
       nw.getSnapService().relayTo(mirror.getAddress());
-      System.setProperty(Constants.PROPERTY_SNAP_AUTH_SERVICE, aaService.getBaseUrl());
-      System.setProperty(Constants.PROPERTY_SNAP_AUTH_KEY, MockSnapApiTokenService.API_KEY);
-
-      // Test
-      testBlocking2(isBlocking, fn);
-    } finally {
-      System.clearProperty(Constants.PROPERTY_SNAP_AUTH_SERVICE);
-      System.clearProperty(Constants.PROPERTY_SNAP_AUTH_KEY);
-    }
-  }
-
-  private void testBlocking2(boolean isBlocking, ChannelConsumer fn) throws IOException {
-    InetSocketAddress address =
-        new InetSocketAddress(IPHelper.toInetAddress("testIP", "127.0.0.1"), 12345);
-    MockDNS.install("1-ff00:0:112", address.getAddress());
-    AtomicBoolean wasBlocking = new AtomicBoolean(true);
-    try (ScionDatagramChannel channel = ScionDatagramChannel.open()) {
-      channel.connect(address);
-      channel.configureBlocking(isBlocking);
-      assertEquals(isBlocking, channel.isBlocking());
-      ManagedThread t = ManagedThread.newBuilder().build();
-      t.submit(
-          mtn -> {
-            try {
-              mtn.reportStarted();
-              fn.accept(channel);
-              // Should only be reached with non-blocking channel
-              wasBlocking.getAndSet(false);
-            } catch (InterruptedException | IOException e) {
-              // ignore
-            }
-          });
-      t.join(1000);
-      assertEquals(isBlocking, wasBlocking.get());
+      InetSocketAddress address =
+          new InetSocketAddress(IPHelper.toInetAddress("testIP", "127.0.0.1"), 12345);
+      MockDNS.install("1-ff00:0:112", address.getAddress());
+      AtomicBoolean wasBlocking = new AtomicBoolean(true);
+      try (ScionDatagramChannel channel = ScionDatagramChannel.open()) {
+        channel.connect(address);
+        channel.configureBlocking(isBlocking);
+        assertEquals(isBlocking, channel.isBlocking());
+        ManagedThread t = ManagedThread.newBuilder().build();
+        t.submit(
+            mtn -> {
+              try {
+                mtn.reportStarted();
+                fn.accept(channel);
+                // Only reached with a non-blocking channel: nothing is sent.
+                wasBlocking.set(false);
+              } catch (IOException e) {
+                // ignore
+              }
+            });
+        t.join(300);
+        assertEquals(isBlocking, wasBlocking.get());
+      }
     }
   }
 }

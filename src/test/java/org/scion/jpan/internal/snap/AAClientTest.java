@@ -23,7 +23,7 @@ import org.scion.jpan.testutil.MockSnapApiTokenService;
 class AAClientTest {
 
   @Test
-  void fetchSnapTokenWithMetadata_noMetadata_discoveryUrlIsNull() throws IOException {
+  void fetch_withoutDiscoveryUrl_discoveryUrlIsNull() throws IOException {
     try (MockSnapApiTokenService aaService = MockSnapApiTokenService.start()) {
       AAClient.Result result =
           AAClient.fetch(MockSnapApiTokenService.API_KEY, aaService.getBaseUrl());
@@ -34,7 +34,7 @@ class AAClientTest {
   }
 
   @Test
-  void fetchSnapTokenWithMetadata_withDiscoveryUrl_isSurfaced() throws IOException {
+  void fetch_withDiscoveryUrl_returnsIt() throws IOException {
     String discoveryUrl = "https://discovery.example.com:5001";
     try (MockSnapApiTokenService aaService = MockSnapApiTokenService.start(discoveryUrl)) {
       AAClient.Result result =
@@ -42,17 +42,6 @@ class AAClientTest {
 
       assertEquals(MockSnapApiTokenService.SNAP_TOKEN, result.snapToken);
       assertEquals(discoveryUrl, result.endhostApiDiscoveryUrl);
-    }
-  }
-
-  @Test
-  void fetchSnapToken_stillReturnsOnlyTheToken() throws IOException {
-    try (MockSnapApiTokenService aaService =
-        MockSnapApiTokenService.start("https://discovery.example.com:5001")) {
-      String token =
-          AAClient.fetch(MockSnapApiTokenService.API_KEY, aaService.getBaseUrl()).snapToken;
-
-      assertEquals(MockSnapApiTokenService.SNAP_TOKEN, token);
     }
   }
 }

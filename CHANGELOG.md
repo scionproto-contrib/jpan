@@ -294,6 +294,10 @@ TODO Snap
   other than a path service now fails when the service is created, not when a channel is opened.
   Smaller cleanups in `ScionService`, `LocalAsFromPathService`, `Config` and `Constants`.
   [#341](https://github.com/scionproto-contrib/jpan/pull/341)
+- SNAP tests: removed redundant tests and merged `SnapTunnelWhiteboxTest` into `SnapTunnelTest`.
+  The API key tests now actually use the AA service. `MockNetwork2` clears the SNAP auth
+  properties when closed.
+  [#342](https://github.com/scionproto-contrib/jpan/pull/342)
 
 ## [0.8.2] - 2026-11-17
 
