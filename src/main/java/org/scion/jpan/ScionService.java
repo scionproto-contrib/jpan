@@ -81,6 +81,14 @@ public class ScionService {
 
   static <T extends ScionService> T create(String addressOrHost, Mode mode, Builder<T> builder) {
     final LocalAS localAS;
+    if (mode != Mode.BOOTSTRAP_PATH_SERVICE
+        && mode != Mode.BOOTSTRAP_SNAP
+        && Config.getUnderlayMode() == Config.UnderlayMode.SNAP) {
+      // Only the path service (endhost API) advertises a SNAP data plane. Fail here rather than
+      // on every channel creation.
+      throw new ScionRuntimeException(
+          "SNAP mode requires bootstrapping via a path service, but bootstrap mode is " + mode);
+    }
 
     switch (mode) {
       case DAEMON:
@@ -221,14 +229,9 @@ public class ScionService {
 
     // Try SNAP discovery service
     if (Config.isUnderlaySnapAllowed()) {
-      String authKey = Config.getSnapAuthKey();
-      String authService = Config.getSnapAuthenticationService();
-      if (authService != null && authKey != null) {
-        return serviceFromSnapAuth(authKey, authService, builder);
-      } else if (authService != null) {
-        throw new ScionRuntimeException("SNAP auth service configured but no auth key is given");
-      } else if (authKey != null) {
-        throw new ScionRuntimeException("SNAP auth key is configured but no auth service is given");
+      T service = serviceFromSnapAuth(builder);
+      if (service != null) {
+        return service;
       }
     }
 
@@ -280,14 +283,38 @@ public class ScionService {
     throw new ScionRuntimeException("Could not connect to daemon, DNS or bootstrap resource.");
   }
 
-  private static <T extends ScionService> T serviceFromSnapAuth(
-      String authKey, String authService, Builder<T> builder) {
-    String apiToken = Config.getSnapAuthToken();
-    if (apiToken != null && !apiToken.isEmpty()) {
-      LOG.info("Using explicit endhost API token.");
+  /**
+   * Bootstraps via a path service with a SNAP token: either an explicitly configured token, or one
+   * obtained from the auth service with the API key. The path services are explicitly configured,
+   * or discovered via an explicitly configured discovery service, or via the one that the auth
+   * service names.
+   *
+   * @return the service, or {@code null} if neither a token nor an API key is configured, or if
+   *     only a token is configured but no path service or discovery service.
+   */
+  private static <T extends ScionService> T serviceFromSnapAuth(Builder<T> builder) {
+    String authKey = Config.getSnapAuthKey();
+    String authService = Config.getSnapAuthenticationService();
+    if (authService != null && authKey == null) {
+      throw new ScionRuntimeException("SNAP auth service configured but no auth key is given");
+    } else if (authKey != null && authService == null) {
+      throw new ScionRuntimeException("SNAP auth key is configured but no auth service is given");
     }
+    String apiToken = Config.getSnapAuthToken();
+    boolean isTokenFromApiKey = isEmpty(apiToken);
     String pathServices = Config.getPathService();
     String discoveryClient = Config.getSnapPathServiceDiscovery();
+    if (isTokenFromApiKey && authKey == null) {
+      return null; // no SNAP credentials
+    }
+    if (!isTokenFromApiKey && isEmpty(pathServices) && isEmpty(discoveryClient)) {
+      // Token only: leave it to the other bootstrap methods.
+      return null;
+    }
+
+    if (!isTokenFromApiKey) {
+      LOG.info("Using explicit endhost API token.");
+    }
     if (!isEmpty(pathServices)) {
       LOG.info("Using explicitly configured path services: {}", pathServices);
     }
@@ -296,23 +323,15 @@ public class ScionService {
     }
     // implicit path service, explicit discovery service
     if (isEmpty(pathServices) && !isEmpty(discoveryClient)) {
-      List<String> candidates = EndhostApiDiscoveryClient.discoverEndhostApis(discoveryClient);
-      if (candidates.isEmpty()) {
-        LOG.warn("Endhost API discovery returned no candidates: {}", discoveryClient);
-      } else {
-        pathServices = String.join(";", candidates);
-      }
+      pathServices = discoverPathServices(discoveryClient);
     }
     // implicit API token
-    boolean isTokenFromApiKey = isEmpty(apiToken);
     if (isTokenFromApiKey) {
       AAClient.Result result = AAClient.fetch(authKey, authService);
       apiToken = result.snapToken;
       // implicit path service, implicit API token, implicit discovery service
       if (isEmpty(pathServices) && !isEmpty(result.endhostApiDiscoveryUrl)) {
-        String discoveryEndpoint = result.endhostApiDiscoveryUrl;
-        List<String> candidates = EndhostApiDiscoveryClient.discoverEndhostApis(discoveryEndpoint);
-        pathServices = String.join(";", candidates);
+        pathServices = discoverPathServices(result.endhostApiDiscoveryUrl);
       }
     }
     if (isEmpty(pathServices)) {
@@ -332,6 +351,18 @@ public class ScionService {
       tokenSource.close();
       throw e;
     }
+  }
+
+  /**
+   * @return the discovered path services, separated by ';', or {@code null} if there are none.
+   */
+  private static String discoverPathServices(String discoveryUrl) {
+    List<String> candidates = EndhostApiDiscoveryClient.discoverEndhostApis(discoveryUrl);
+    if (candidates.isEmpty()) {
+      LOG.warn("Endhost API discovery returned no candidates: {}", discoveryUrl);
+      return null;
+    }
+    return String.join(";", candidates);
   }
 
   private static boolean isEmpty(String s) {

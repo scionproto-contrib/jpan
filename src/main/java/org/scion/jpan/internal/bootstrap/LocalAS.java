@@ -201,19 +201,13 @@ public class LocalAS {
 
   public static class SnapControlNode {
     private final String address;
-    private final List<Long> isdAses;
 
-    SnapControlNode(String address, List<Long> isdAses) {
+    SnapControlNode(String address) {
       this.address = address;
-      this.isdAses = isdAses == null ? Collections.emptyList() : isdAses;
     }
 
     public String getAddress() {
       return address;
-    }
-
-    public List<Long> getIsdAses() {
-      return Collections.unmodifiableList(isdAses);
     }
   }
 

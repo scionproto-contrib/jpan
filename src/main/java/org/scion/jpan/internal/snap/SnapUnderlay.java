@@ -20,9 +20,7 @@ import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.channels.DatagramChannel;
 import org.scion.jpan.Path;
-import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.internal.Underlay;
-import org.scion.jpan.internal.util.Config;
 
 /**
  * Encapsulates SNAP-tunnel transport for a channel: wraps a {@link SnapTunnel} and dispatches
@@ -40,23 +38,17 @@ public final class SnapUnderlay implements Underlay {
   }
 
   /**
-   * @return {@code null} if {@code service} does not have SNAP mode enabled -- callers should treat
-   *     that as "use a plain UDP underlay instead."
+   * @param dp the service's SNAP data plane, see {@code ScionService.getSnapDataPlane()}. It is
+   *     {@code null} if the service does not use SNAP; whether that is acceptable for the
+   *     configured underlay mode has been checked when the service was created.
+   * @param channel the channel for the tunnel, or {@code null} for a new IPv4 channel
+   * @return {@code null} if {@code dp} is {@code null} -- callers should treat that as "use a plain
+   *     UDP underlay instead."
    */
   public static SnapUnderlay tryCreate(SnapDataplaneDetails dp, DatagramChannel channel) {
-    if (!Config.isUnderlaySnapAllowed()) {
-      return null;
-    }
     if (dp == null) {
-      if (Config.getUnderlayMode() == Config.UnderlayMode.SNAP) {
-        throw new ScionRuntimeException("SNAP mode requested but no SNAP data plane available");
-      }
-      // mode=auto: no SNAP dataplane was resolved (see
-      // ScionService.initializeSnapDataPlaneIfEnabled) -- fall back to plain UDP instead of
-      // failing channel construction.
       return null;
     }
-
     return SnapUnderlay.create(
         channel, dp.getAddress(), dp.getSnapStaticX25519(), dp.getIdentity());
   }

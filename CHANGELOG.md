@@ -288,6 +288,11 @@ TODO Snap
   `EndhostApiDiscoveryClient` no longer create a new connection pool and dispatcher per request.
   Smaller cleanups in `SnapTunnel`, `UdpUnderlay` and visibility of SNAP internals.
   [#339](https://github.com/scionproto-contrib/jpan/pull/339)
+- SNAP: an explicit SNAP token (`SCION_SNAP_AUTH_TOKEN`) is used without SNAP auth service and
+  API key; previously it was ignored in that case. Underlay mode `snap` with a bootstrap method
+  other than a path service now fails when the service is created, not when a channel is opened.
+  Smaller cleanups in `ScionService`, `LocalAsFromPathService`, `Config` and `Constants`.
+  [#341](https://github.com/scionproto-contrib/jpan/pull/341)
 
 ## [0.8.2] - 2026-11-17
 

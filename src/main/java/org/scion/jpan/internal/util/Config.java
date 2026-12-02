@@ -63,11 +63,6 @@ public class Config {
     return UnderlayMode.SNAP.equals(mode) || UnderlayMode.AUTO.equals(mode);
   }
 
-  public static boolean isUnderlayUdpAllowed() {
-    UnderlayMode mode = getUnderlayMode();
-    return UnderlayMode.UDP.equals(mode) || UnderlayMode.AUTO.equals(mode);
-  }
-
   public static String getSnapControlPlaneAddress() {
     return ScionUtil.getPropertyOrEnv(PROPERTY_SNAP_CONTROL_PLANE, ENV_SNAP_CONTROL_PLANE);
   }

@@ -81,16 +81,28 @@ public final class Constants {
   /** Optional explicit SNAP control-plane endpoint (host:port). */
   public static final String ENV_SNAP_CONTROL_PLANE = "SCION_SNAP_CONTROL_PLANE";
 
-  /** Optional SNAP token used for control-plane calls. */
+  /**
+   * Optional explicit SNAP token for the endhost API and the SNAP control plane. If set, the SNAP
+   * auth service and API key are not needed. Such a token cannot be renewed.
+   */
   public static final String PROPERTY_SNAP_AUTH_TOKEN = "org.scion.snap.authToken";
 
-  /** Optional SNAP token used for control-plane calls. */
+  /**
+   * Optional explicit SNAP token for the endhost API and the SNAP control plane. If set, the SNAP
+   * auth service and API key are not needed. Such a token cannot be renewed.
+   */
   public static final String ENV_SNAP_AUTH_TOKEN = "SCION_SNAP_AUTH_TOKEN";
 
-  /** Optional SNAP token used for control-plane calls. */
+  /**
+   * Optional URL of the endhost API discovery service. It is used to find the path services if none
+   * are configured explicitly.
+   */
   public static final String PROPERTY_SNAP_PATH_SERVICE_DISCOVERY = "org.scion.snap.psDiscovery";
 
-  /** Optional SNAP token used for control-plane calls. */
+  /**
+   * Optional URL of the endhost API discovery service. It is used to find the path services if none
+   * are configured explicitly.
+   */
   public static final String ENV_SNAP_PATH_SERVICE_DISCOVERY = "SCION_SNAP_PS_DISCOVERY";
 
   /**

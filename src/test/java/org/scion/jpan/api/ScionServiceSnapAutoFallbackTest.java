@@ -56,8 +56,7 @@ class ScionServiceSnapAutoFallbackTest {
       ScionService service = Scion.defaultService();
       assertNull(PackageVisibilityHelper.getSnapDataPlaneAddress(service));
 
-      // Opening a channel must also not throw: SnapUnderlay.tryCreate() has the same auto-vs-snap
-      // distinction as the ScionService-level check above.
+      // Opening a channel must also not throw: without a SNAP data plane, the channel uses UDP.
       try (ScionDatagramChannel channel =
           ScionDatagramChannel.newBuilder().service(service).open()) {
         assertNull(channel.getOverrideSourceAddress());
