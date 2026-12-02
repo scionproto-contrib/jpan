@@ -274,6 +274,9 @@ TODO Snap
   [#335](https://github.com/scionproto-contrib/jpan/pull/335)
 - SNAP: fewer copies per packet; data packets are encrypted and decrypted in place.
   [#336](https://github.com/scionproto-contrib/jpan/pull/336)
+- Channels delegate the differences between plain UDP and SNAP to an `Underlay`
+  (`UdpUnderlay`, `SnapUnderlay`) instead of checking for SNAP in many places.
+  [#337](https://github.com/scionproto-contrib/jpan/pull/337)
 
 ## [0.8.2] - 2026-11-17
 

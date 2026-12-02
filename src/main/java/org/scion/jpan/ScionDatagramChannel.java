@@ -365,7 +365,7 @@ public class ScionDatagramChannel extends AbstractScionChannel<ScionDatagramChan
         snap = SnapUnderlay.tryCreate(service.getSnapDataPlane(), channel);
         if (snap != null) {
           // SNAP create a channel if the incoming channel was 'null'
-          channel = snap.transportChannel();
+          channel = snap.channel();
         }
       }
 

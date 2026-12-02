@@ -28,7 +28,6 @@ import org.scion.jpan.internal.*;
 import org.scion.jpan.internal.bootstrap.LocalAS;
 import org.scion.jpan.internal.header.ExtensionHeader;
 import org.scion.jpan.internal.header.HeaderConstants;
-import org.scion.jpan.internal.header.PathRawParserLight;
 import org.scion.jpan.internal.header.ScionHeaderParser;
 import org.scion.jpan.internal.header.ScmpParser;
 import org.scion.jpan.internal.snap.SnapUnderlay;
@@ -57,12 +56,11 @@ abstract class AbstractScionChannel<C extends AbstractScionChannel<?>> implement
   private int cfgTrafficClass;
   private Consumer<Scmp.ErrorMessage> errorListener;
   private InetSocketAddress overrideExternalAddress = null;
-  private NatMapping natMapping = null;
   private final PathSelector pathSelectorForConnect;
   private PathSelector pathSelectorForConnectPath;
   private final PathSelectorFactory pathSelectorFactory;
-  // Non-null if this channel routes underlay traffic through a SNAP tunnel
-  private final SnapUnderlay snapUnderlay;
+  // Plain UDP or a SNAP tunnel; it owns `channel`.
+  private final Underlay underlay;
 
   protected AbstractScionChannel(
       ScionService service,
@@ -78,44 +76,31 @@ abstract class AbstractScionChannel<C extends AbstractScionChannel<?>> implement
       PathSelector connectSelector,
       PathSelectorFactory pathSelectorFactory,
       SnapUnderlay snapUnderlay) {
-    if (snapUnderlay != null && channel != null && channel != snapUnderlay.transportChannel()) {
+    if (snapUnderlay != null && channel != null && channel != snapUnderlay.channel()) {
       throw new ScionRuntimeException("Transport channel must be the same as SNAP channel");
     }
-    if (channel == null) {
-      try {
-        channel = snapUnderlay == null ? DatagramChannel.open() : snapUnderlay.transportChannel();
-      } catch (IOException e) {
-        throw new ScionRuntimeException(e);
-      }
+    try {
+      this.underlay = snapUnderlay != null ? snapUnderlay : new UdpUnderlay(service, channel);
+    } catch (IOException e) {
+      throw new ScionRuntimeException(e);
     }
-    this.channel = channel;
+    this.channel = underlay.channel();
     this.service = service;
     this.bufferReceive = ByteBuffer.allocateDirect(2000);
     this.bufferSend = ByteBuffer.allocateDirect(2000);
     this.pathSelectorForConnect = connectSelector;
     this.pathSelectorFactory = pathSelectorFactory;
-    this.snapUnderlay = snapUnderlay;
   }
 
   protected void configureBlocking(boolean block) throws IOException {
     synchronized (stateLock) {
-      if (snapUnderlay != null) {
-        // The real transport channel must stay non-blocking at the OS/NIO level regardless (SNAP's
-        // handshake logic and selector registration depend on that) -- SnapUnderlay emulates
-        // blocking mode itself instead.
-        snapUnderlay.configureBlocking(block);
-        return;
-      }
-      channel.configureBlocking(block);
+      underlay.configureBlocking(block);
     }
   }
 
   public boolean isBlocking() {
     synchronized (stateLock) {
-      if (snapUnderlay != null) {
-        return snapUnderlay.isBlocking();
-      }
-      return channel.isBlocking();
+      return underlay.isBlocking();
     }
   }
 
@@ -197,27 +182,8 @@ abstract class AbstractScionChannel<C extends AbstractScionChannel<?>> implement
     synchronized (stateLock) {
       channel.bind(address);
       localAddress = ((InetSocketAddress) channel.getLocalAddress()).getAddress();
-      // NatMapping is never used for a SNAP channel (its source address is the SNAP-assigned one,
-      // see getSourceAddress()), and it would otherwise run STUN probes over the same socket
-      // SnapUnderlay uses for real traffic, racing with it for incoming packets.
-      if (service != null && snapUnderlay == null) {
-        getNatMapping();
-      }
+      underlay.onBound();
       return (C) this;
-    }
-  }
-
-  private NatMapping getNatMapping() {
-    checkService();
-    if (natMapping == null) {
-      natMapping = getService().getNatMapping(channel);
-    }
-    return natMapping;
-  }
-
-  private void ensureNatMapping() {
-    if (service != null && snapUnderlay == null) {
-      getNatMapping();
     }
   }
 
@@ -225,9 +191,7 @@ abstract class AbstractScionChannel<C extends AbstractScionChannel<?>> implement
     synchronized (stateLock) {
       if (localAddress == null) {
         LocalAS.DispatcherPortRange ports = getService().getLocalPortRange();
-        // Don't assign fixed port for SNAP. It's not necessary and may actually fail because
-        // SNAP needs some time to free up previously used ports.
-        if (snapUnderlay == null && ports.hasPortRange()) {
+        if (underlay.usesPortRange() && ports.hasPortRange()) {
           // This is a bit ugly, we iterate through all ports to find a free one.
           int min = ports.getPortMin();
           int max = ports.getPortMax();
@@ -305,13 +269,6 @@ abstract class AbstractScionChannel<C extends AbstractScionChannel<?>> implement
   public void close() throws IOException {
     synchronized (stateLock) {
       isConnected = false;
-      if (snapUnderlay != null) {
-        // The SNAP tunnel owns `channel` (see constructor) and closes it.
-        snapUnderlay.close();
-      }
-      if (natMapping != null) {
-        natMapping.close();
-      }
       if (pathSelectorForConnect != null) {
         pathSelectorForConnect.close();
       }
@@ -319,10 +276,7 @@ abstract class AbstractScionChannel<C extends AbstractScionChannel<?>> implement
         pathSelectorForConnectPath.close();
         pathSelectorForConnectPath = null;
       }
-      if (snapUnderlay == null) {
-        channel.disconnect();
-        channel.close();
-      }
+      underlay.close();
     }
   }
 
@@ -389,15 +343,7 @@ abstract class AbstractScionChannel<C extends AbstractScionChannel<?>> implement
       synchronized (stateLock) {
         checkConnected(false);
         ensureBound();
-        if (localAddress.isAnyLocalAddress() && snapUnderlay == null) {
-          // Do we really need this?
-          // - It ensures that after connect we have a proper local address for getLocalAddress(),
-          //   this is what connect() should do.
-          // - It allows us to have an ANY address underneath which could help with interface
-          //   switching.
-          // NatMapping is never consulted for a SNAP channel, see bind()'s comment.
-          localAddress = getNatMapping().getExternalIP();
-        }
+        resolveWildcardLocalAddress();
         pathSelectorForConnect.open(destination);
         isConnected = true;
         return (C) this;
@@ -437,19 +383,25 @@ abstract class AbstractScionChannel<C extends AbstractScionChannel<?>> implement
     synchronized (stateLock) {
       checkConnected(false);
       ensureBound();
-      if (localAddress.isAnyLocalAddress() && snapUnderlay == null) {
-        // Do we really need this?
-        // - It ensures that after connect we have a proper local address for getLocalAddress(),
-        //   this is what connect() should do.
-        // - It allows us to have an ANY address underneath which could help with interface
-        //   switching.
-        // NatMapping is never consulted for a SNAP channel, see bind()'s comment.
-        localAddress = getNatMapping().getExternalIP();
-      }
+      resolveWildcardLocalAddress();
       pathSelectorForConnectPath = PathSelectorFixed.create(path);
       pathSelectorForConnectPath.open(path.getRemoteSocketAddress());
       isConnected = true;
       return (C) this;
+    }
+  }
+
+  private void resolveWildcardLocalAddress() {
+    // Do we really need this?
+    // - It ensures that after connect we have a proper local address for getLocalAddress(),
+    //   this is what connect() should do.
+    // - It allows us to have an ANY address underneath which could help with interface
+    //   switching.
+    if (localAddress.isAnyLocalAddress()) {
+      InetAddress externalIp = underlay.externalIp();
+      if (externalIp != null) {
+        localAddress = externalIp;
+      }
     }
   }
 
@@ -485,7 +437,7 @@ abstract class AbstractScionChannel<C extends AbstractScionChannel<?>> implement
   protected ResponsePath receiveFromChannel(ByteBuffer buffer, int expectedHdrTypeId)
       throws IOException {
     ensureBound();
-    ensureNatMapping(); // This can be necessary after having called disconnect()
+    underlay.onBound(); // This can be necessary after having called disconnect()
     while (true) {
       buffer.clear();
       InetSocketAddress srcAddress = receiveUnderlay(buffer);
@@ -497,9 +449,7 @@ abstract class AbstractScionChannel<C extends AbstractScionChannel<?>> implement
 
       // Update NAT mapping timer. We do this before validating the packet because _any_ packet
       // is sufficient to keep the mapping alive.
-      if (natMapping != null) {
-        natMapping.touch(srcAddress);
-      }
+      underlay.onPacketReceived(srcAddress);
 
       if (!validate(buffer.asReadOnlyBuffer())) {
         continue;
@@ -530,19 +480,7 @@ abstract class AbstractScionChannel<C extends AbstractScionChannel<?>> implement
   }
 
   protected InetSocketAddress getFirstHopAddress(ByteBuffer buffer, InetSocketAddress srcAddress) {
-    // With SNAP, all packets go through the SNAP tunnel; the client does not know (and does not
-    // need) the local border routers. The first hop of a response path is ignored when sending.
-    if (getService() != null && snapUnderlay == null) {
-      int pathPos = ScionHeaderParser.extractPathHeaderPosition(buffer);
-      // If we have a path we need to use it to get the return address.
-      // If we don't have a path (local AS) we need to use the underlay IP address.
-      if (pathPos > 0) {
-        int interfaceId = PathRawParserLight.extractLastInterfaceID(buffer, pathPos);
-        return service.getBorderRouterAddress(interfaceId);
-      }
-    }
-    // With path length == 0 or without ScionService we just use the IP source address.
-    return srcAddress;
+    return underlay.firstHopOfResponse(buffer, srcAddress);
   }
 
   protected static HeaderConstants.HdrTypes receiveExtensionHeader(
@@ -629,10 +567,7 @@ abstract class AbstractScionChannel<C extends AbstractScionChannel<?>> implement
     if (overrideExternalAddress != null) {
       return overrideExternalAddress;
     }
-    if (snapUnderlay != null) {
-      return snapUnderlay.currentSourceAddress();
-    }
-    return null;
+    return underlay.currentSourceAddress();
   }
 
   private InetSocketAddress getSourceAddress(Path path) throws IOException {
@@ -640,42 +575,15 @@ abstract class AbstractScionChannel<C extends AbstractScionChannel<?>> implement
     if (overrideExternalAddress != null) {
       return overrideExternalAddress;
     }
-    if (snapUnderlay != null) {
-      return snapUnderlay.ensureConnectedSourceAddress();
-    }
-    return getNatMapping().getMappedAddress(path);
+    return underlay.sourceAddress(path);
   }
 
   protected int sendRaw(ByteBuffer buffer, Path path) throws IOException {
-    InetSocketAddress remoteHost = path.getFirstHopAddress();
-    if (snapUnderlay == null && getService() != null && path.getRawPath().length == 0) {
-      // For intra-AS traffic we need to send packets directly to the originating underlay address.
-      // This is necessary to handle NAT.
-      // Unfortunately this does not work if:
-      // - We received the original packet via SHIM
-      // - we don't have a ScionService
-      // The first-hop address may ba a SHIM, so we need to send directly to the remote address.
-      remoteHost = path.getRemoteSocketAddress();
-
-      // For intra-AS traffic we also need to respect the port range and use 30041 when applicable
-      // (the remote host may be running a dispatcher).
-      remoteHost = getService().getLocalPortRange().mapToLocalPort(remoteHost);
-    }
-    return sendUnderlay(buffer, remoteHost);
+    return underlay.send(buffer, path);
   }
 
   protected InetSocketAddress receiveUnderlay(ByteBuffer buffer) throws IOException {
-    if (snapUnderlay != null) {
-      return snapUnderlay.receive(buffer);
-    }
-    return (InetSocketAddress) channel.receive(buffer);
-  }
-
-  protected int sendUnderlay(ByteBuffer buffer, InetSocketAddress remoteHost) throws IOException {
-    if (snapUnderlay != null) {
-      return snapUnderlay.send(buffer);
-    }
-    return channel.send(buffer, remoteHost);
+    return underlay.receive(buffer);
   }
 
   /**

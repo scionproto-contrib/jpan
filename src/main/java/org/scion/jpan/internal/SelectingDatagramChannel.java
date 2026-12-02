@@ -142,7 +142,7 @@ public class SelectingDatagramChannel extends ScionDatagramChannel {
         snap = SnapUnderlay.tryCreate(service.getSnapDataPlane(), channel);
         if (snap != null) {
           // SNAP creates a channel if the incoming channel was 'null'.
-          channel = snap.transportChannel();
+          channel = snap.channel();
         }
       }
 

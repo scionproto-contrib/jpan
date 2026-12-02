@@ -405,8 +405,7 @@ class ScionTest {
   void defaultService_bootstrapTopoFile_dispatcherPortRange_snap() throws Exception {
     // A SNAP-mode channel should not respect the port range: fixed ports are only useful for
     // talking directly to a border router, and SNAP's slow port reuse can make binding one fail
-    // (see AbstractScionChannel.ensureBound()'s "snapUnderlay == null && ports.hasPortRange()"
-    // guard). LocalAsFromPathService's SNAP branch always reports
+    // (see SnapUnderlay.usesPortRange()). LocalAsFromPathService's SNAP branch always reports
     // DispatcherPortRange.createAll(), so this only confirms the channel binds to an ephemeral
     // port rather than a dispatcher-range one like 31000.
     try (MockNetwork2 nw = MockNetwork2.startSnap(MockNetwork2.Topology.TINY4B, "ASff00_0_112");
