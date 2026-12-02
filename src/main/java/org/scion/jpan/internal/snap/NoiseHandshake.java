@@ -247,7 +247,7 @@ final class NoiseHandshake {
     byte[] key = b2sHmac2(temp, temp2, new byte[] {0x03});
     hash = b2sHash(hash, temp2);
 
-    byte[] assignedSockAddr = aeadChaCha20Open(key, 0, responseSocketAddrCipher, hash, 20);
+    byte[] assignedSockAddr = aeadChaCha20Open(key, 0, responseSocketAddrCipher, hash);
     InetSocketAddress assignedAddress = WireGuardPacket.parseSocketAddress(assignedSockAddr);
 
     byte[] temp1 = b2sHmac(chainingKey, new byte[0]);
@@ -301,32 +301,64 @@ final class NoiseHandshake {
     return secret;
   }
 
-  static byte[] aeadChaCha20Seal(byte[] key, long counter, byte[] data, byte[] aad)
+  /** Length of the Poly1305 authentication tag that the AEAD appends to the ciphertext. */
+  static final int AEAD_TAG_LEN = 16;
+
+  private static final byte[] NO_AAD = new byte[0];
+
+  private static byte[] aeadChaCha20Seal(byte[] key, long counter, byte[] data, byte[] aad)
       throws InvalidCipherTextException {
-    byte[] nonce = new byte[12];
-    ByteBuffer nonceBuffer = ByteBuffer.wrap(nonce).order(ByteOrder.LITTLE_ENDIAN);
-    nonceBuffer.position(4);
-    nonceBuffer.putLong(counter);
-    ChaCha20Poly1305 cipher = new ChaCha20Poly1305();
-    cipher.init(true, new AEADParameters(new KeyParameter(key), 128, nonce, aad));
-    byte[] out = new byte[cipher.getOutputSize(data.length)];
-    int len = cipher.processBytes(data, 0, data.length, out, 0);
-    len += cipher.doFinal(out, len);
-    return Arrays.copyOf(out, len);
+    byte[] out = new byte[data.length + AEAD_TAG_LEN];
+    aeadChaCha20Seal(key, counter, data, 0, data.length, aad, out, 0);
+    return out;
   }
 
-  static byte[] aeadChaCha20Open(byte[] key, long counter, byte[] data, byte[] aad, int plainLen)
+  /**
+   * Encrypts {@code data[off, off+len)} and writes the ciphertext with its tag ({@code len +
+   * AEAD_TAG_LEN} bytes) to {@code out[outOff, ...)}, without intermediate copies.
+   *
+   * @param aad the associated data, or {@code null} for none
+   */
+  static void aeadChaCha20Seal(
+      byte[] key, long counter, byte[] data, int off, int len, byte[] aad, byte[] out, int outOff)
       throws InvalidCipherTextException {
+    ChaCha20Poly1305 cipher = newCipher(true, key, counter, aad);
+    int written = cipher.processBytes(data, off, len, out, outOff);
+    cipher.doFinal(out, outOff + written);
+  }
+
+  private static byte[] aeadChaCha20Open(byte[] key, long counter, byte[] data, byte[] aad)
+      throws InvalidCipherTextException {
+    return aeadChaCha20Open(key, counter, data, 0, data.length, aad);
+  }
+
+  /**
+   * Decrypts and authenticates the ciphertext with its tag in {@code data[off, off+len)}.
+   *
+   * @param aad the associated data, or {@code null} for none
+   * @return the plaintext ({@code len - AEAD_TAG_LEN} bytes)
+   * @throws InvalidCipherTextException if the ciphertext could not be authenticated
+   */
+  static byte[] aeadChaCha20Open(
+      byte[] key, long counter, byte[] data, int off, int len, byte[] aad)
+      throws InvalidCipherTextException {
+    if (len < AEAD_TAG_LEN) {
+      throw new InvalidCipherTextException("ciphertext shorter than the tag");
+    }
+    ChaCha20Poly1305 cipher = newCipher(false, key, counter, aad);
+    byte[] out = new byte[len - AEAD_TAG_LEN];
+    int written = cipher.processBytes(data, off, len, out, 0);
+    cipher.doFinal(out, written);
+    return out;
+  }
+
+  private static ChaCha20Poly1305 newCipher(boolean encrypt, byte[] key, long counter, byte[] aad) {
     byte[] nonce = new byte[12];
-    ByteBuffer nonceBuffer = ByteBuffer.wrap(nonce).order(ByteOrder.LITTLE_ENDIAN);
-    nonceBuffer.position(4);
-    nonceBuffer.putLong(counter);
+    ByteBuffer.wrap(nonce).order(ByteOrder.LITTLE_ENDIAN).putLong(4, counter);
     ChaCha20Poly1305 cipher = new ChaCha20Poly1305();
-    cipher.init(false, new AEADParameters(new KeyParameter(key), 128, nonce, aad));
-    byte[] out = new byte[Math.max(plainLen, cipher.getOutputSize(data.length))];
-    int len = cipher.processBytes(data, 0, data.length, out, 0);
-    len += cipher.doFinal(out, len);
-    return Arrays.copyOf(out, len);
+    cipher.init(
+        encrypt, new AEADParameters(new KeyParameter(key), 128, nonce, aad != null ? aad : NO_AAD));
+    return cipher;
   }
 
   private static byte[] tai64nStamp() {

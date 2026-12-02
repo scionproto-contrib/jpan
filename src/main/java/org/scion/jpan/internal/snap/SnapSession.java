@@ -55,8 +55,20 @@ final class SnapSession {
   synchronized byte[] encrypt(byte[] plaintext) {
     try {
       long nonce = sendNonce++;
-      byte[] ciphertext = NoiseHandshake.aeadChaCha20Seal(sendKey, nonce, plaintext, new byte[0]);
-      return WireGuardPacket.buildDataPacket(peerIndex, nonce, ciphertext);
+      // Encrypt directly into the packet, behind its header.
+      byte[] packet =
+          WireGuardPacket.newDataPacket(
+              peerIndex, nonce, plaintext.length + NoiseHandshake.AEAD_TAG_LEN);
+      NoiseHandshake.aeadChaCha20Seal(
+          sendKey,
+          nonce,
+          plaintext,
+          0,
+          plaintext.length,
+          null,
+          packet,
+          WireGuardPacket.DATA_HEADER_LEN);
+      return packet;
     } catch (InvalidCipherTextException e) {
       throw new IllegalStateException("cannot happen when encrypting", e);
     }
@@ -77,9 +89,10 @@ final class SnapSession {
           NoiseHandshake.aeadChaCha20Open(
               recvKey,
               packet.counter,
-              packet.ciphertext,
-              new byte[0],
-              packet.ciphertext.length - 16);
+              packet.packet,
+              WireGuardPacket.DATA_HEADER_LEN,
+              packet.ciphertextLength(),
+              null);
     } catch (InvalidCipherTextException e) {
       log.debug("SNAP decrypt: AEAD failure (counter={})", packet.counter);
       return null;

@@ -86,17 +86,34 @@ final class WireGuardPacket {
     return new CookieReply(receiverIndex, nonce, encryptedCookie);
   }
 
+  /** Length of the header of a data packet, i.e. the offset of the ciphertext. */
+  static final int DATA_HEADER_LEN = 16;
+
   static byte[] buildDataPacket(int receiverIndex, long counter, byte[] ciphertext) {
-    ByteBuffer out = ByteBuffer.allocate(16 + ciphertext.length).order(ByteOrder.LITTLE_ENDIAN);
-    out.putInt(TYPE_DATA);
-    out.putInt(receiverIndex);
-    out.putLong(counter);
-    out.put(ciphertext);
-    return out.array();
+    byte[] packet = newDataPacket(receiverIndex, counter, ciphertext.length);
+    System.arraycopy(ciphertext, 0, packet, DATA_HEADER_LEN, ciphertext.length);
+    return packet;
   }
 
+  /**
+   * @return a data packet with the header set and room for {@code ciphertextLen} bytes of
+   *     ciphertext at {@link #DATA_HEADER_LEN}, so that it can be encrypted in place.
+   */
+  static byte[] newDataPacket(int receiverIndex, long counter, int ciphertextLen) {
+    byte[] packet = new byte[DATA_HEADER_LEN + ciphertextLen];
+    ByteBuffer.wrap(packet)
+        .order(ByteOrder.LITTLE_ENDIAN)
+        .putInt(TYPE_DATA)
+        .putInt(receiverIndex)
+        .putLong(counter);
+    return packet;
+  }
+
+  /**
+   * @return the parsed header; the ciphertext is not copied, see {@link DataPacket#packet}.
+   */
   static DataPacket parseDataPacket(byte[] packet) {
-    if (packet.length < 16) {
+    if (packet.length < DATA_HEADER_LEN) {
       return null;
     }
     ByteBuffer in = ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN);
@@ -106,9 +123,7 @@ final class WireGuardPacket {
     }
     int receiverIndex = in.getInt();
     long counter = in.getLong();
-    byte[] ciphertext = new byte[packet.length - 16];
-    in.get(ciphertext);
-    return new DataPacket(receiverIndex, counter, ciphertext);
+    return new DataPacket(receiverIndex, counter, packet);
   }
 
   /**
@@ -175,12 +190,17 @@ final class WireGuardPacket {
   static final class DataPacket {
     final int receiverIndex;
     final long counter;
-    final byte[] ciphertext;
+    // The whole packet; the ciphertext starts at DATA_HEADER_LEN.
+    final byte[] packet;
 
-    DataPacket(int receiverIndex, long counter, byte[] ciphertext) {
+    DataPacket(int receiverIndex, long counter, byte[] packet) {
       this.receiverIndex = receiverIndex;
       this.counter = counter;
-      this.ciphertext = ciphertext;
+      this.packet = packet;
+    }
+
+    int ciphertextLength() {
+      return packet.length - DATA_HEADER_LEN;
     }
   }
 }
