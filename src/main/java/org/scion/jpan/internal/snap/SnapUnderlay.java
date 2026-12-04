@@ -45,28 +45,14 @@ public final class SnapUnderlay implements Underlay {
    * @return {@code null} if {@code dp} is {@code null} -- callers should treat that as "use a plain
    *     UDP underlay instead."
    */
-  public static SnapUnderlay tryCreate(SnapDataplaneDetails dp, DatagramChannel channel) {
+  public static SnapUnderlay tryCreate(SnapDataPlane dp, DatagramChannel channel) {
     if (dp == null) {
       return null;
     }
-    return SnapUnderlay.create(
-        channel, dp.getAddress(), dp.getSnapStaticX25519(), dp.getIdentity());
-  }
-
-  /**
-   * Builds a SNAP tunnel from already-resolved SNAP dataplane configuration.
-   *
-   * @param channel the channel for the tunnel, or {@code null} for a new IPv4 channel
-   */
-  private static SnapUnderlay create(
-      DatagramChannel channel,
-      InetSocketAddress dataPlaneAddress,
-      byte[] peerStaticKey,
-      SnapIdentity identity) {
     SnapTunnel tunnel =
-        SnapTunnel.builder(dataPlaneAddress, peerStaticKey)
-            .underlay(channel)
-            .identity(identity)
+        SnapTunnel.builder(dp.getAddress(), dp.getSnapStaticX25519())
+            .channel(channel)
+            .identity(dp.getIdentity())
             .build();
     return new SnapUnderlay(tunnel);
   }

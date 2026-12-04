@@ -372,7 +372,7 @@ attempt to get network information in the following order until it succeeds:
 | Bootstrap topology file path                  | `org.scion.bootstrap.topoFile`      | `SCION_BOOTSTRAP_TOPO_FILE`     |                 | 
 | Bootstrap server host + port (typically 8041) | `org.scion.bootstrap.host`          | `SCION_BOOTSTRAP_HOST`          |                 |
 | Bootstrap DNS host name (with NAPTR or SRV)   | `org.scion.bootstrap.naptr.name`    | `SCION_BOOTSTRAP_NAPTR_NAME`    |                 | 
-| Bootstrap with path service (new endhost API) | `org.scion.bootstrap.pathservice`   | `SCION_BOOTSTRAP_PATH_SERVICE`  |                 | 
+| Bootstrap with path service (new endhost API) | `org.scion.bootstrap.pathService`   | `SCION_BOOTSTRAP_PATH_SERVICE`  |                 | 
 | List of DNS search domains                    | `org.scion.dnsSearchDomains`        | `SCION_DNS_SEARCH_DOMAINS`      |                 |
 | NAT/STUN policy, see [here](doc/NAT.md)       | `org.scion.nat`                     | `SCION_NAT`                     | off             |
 | NAT mapping timeout in seconds                | `org.scion.nat.mapping.timeout`     | `SCION_NAT_MAPPING_TIMEOUT`     | 110             |
@@ -405,56 +405,43 @@ assuming that another SHIM is running on 30041.
  
 Whether a SHIM is started can be controlled with a configuration option, see below.
 
-### Snap -- WARNING, support is EXPERIMENTAL, API is not stable!
+### SNAP -- WARNING, support is EXPERIMENTAL, API is not stable!
 
-JPAN has experimental support for Anapaya's SNAP (Scion Network Access Point) technology.
-With SNAP, an endpoint sends traffic not directly to the border routers but via a wireguard(-like)
-tunnel to a SNAP server that forwards the traffic to the border routers. Return traffic is sent 
-from the border routers directly to the endhosts.
+JPAN has experimental support for Anapaya's SNAP (SCION Network Access Point). With SNAP, an
+endhost sends and receives all SCION traffic through an encrypted, WireGuard-like tunnel to a SNAP
+data plane, instead of talking to the border routers directly. This works behind a NAT and lets
+endhosts use SCION even if their local network does not offer it.
 
-SNAP has several advantages: It works also if the endhost is behind a NAT (without requiring STUN
-or similar). Since it requires authentication, it is better protected and SNAP node can easily be 
-made available to the public outside the local AS. This allows endhosts to use SCION even if their
-local ISP does not offer it.
-
-The SNAP service requires a token for connection. The token can be provided via property/environment
-variable or it can be obtained from an authentication server with an API key.
-The SNAP control plane (not to be confused with the SCION control plane / endhost API) 
-can be set with `org.scion.snap.controlPlane` / `SCION_SNAP_CONTROL_PLANE`, otherwise it is derived
-from the local AS's topology (endhost API).
-The address of the SNAP data plane service (and its WireGuard key) is then obtained from the
-SNAP control plane endpoint.
-
-Snap can be enabled in several ways:
-- It will be used if the setting specify a SNAP discovery/authentication service.
-  If a service is defined but no SNAP service address is available, the application will error out.
-- If an authentication token is specified, SNAP will be used if the new endhost API is used and
-  if it reports a SNAP underlay.
-
-So, to activate SNAP, do one of the following:
-- (Preferred) Specify a SNAP authentication service and an access key
-  for the service. 
+SNAP is only used if the underlay mode is `snap` (SNAP is required) or `auto` (SNAP if available,
+otherwise UDP), and only if JPAN bootstraps via an endhost API. SNAP requires a token, either:
+- an API key and an authentication service, which issues (and renews) tokens. The authentication
+  service may also provide the endhost API discovery service. This is the preferred way:
   ```env
-  SCION_SNAP_AUTH_KEY=<your API key>
+  SCION_UNDERLAY_MODE=snap
   SCION_SNAP_AUTH_SERVICE=auth.scion.anapaya.net
-  SCION_UNDERLAY_MODE=SNAP
-  SCION_SNAP_PS_DISCOVERY=https://discovery.scion.anapaya.net
+  SCION_SNAP_AUTH_KEY=<your API key>
   ```
-- If a SNAP control plane service is specified, it will try to use it, otherwise it will 
-  try to use any SNAP control plane service provided by the authentication service
-  or by the SCION endhost API.
-- Specify an endhost API with `org.scion.bootstrap.pathservice` / `SCION_BOOTSTRAP_PATH_SERVICE`
-  or an endhost discovery service with `org.scion.snap.psDiscovery` / `SCION_SNAP_PS_DISCOVERY`,
-  for example: `https://discovery.scion.anapaya.net`.
+- or an explicit token, together with an endhost API (`SCION_BOOTSTRAP_PATH_SERVICE`) or an endhost
+  API discovery service (`SCION_SNAP_PS_DISCOVERY`). The token is not renewed.
 
-| Option                                    | Java property                 | Environment variable       | Default value |
-|-------------------------------------------|-------------------------------|----------------------------|---------------|
-| Preferred underlay: auto, udp or snap     | `org.scion.underlay.mode`     | `SCION_UNDERLAY_MODE`      | `udp`         |
-| SNAP authentication key (API key)         | `org.scion.snap.auth.key`     | `SCION_SNAP_AUTH_KEY`      |               | 
-| SNAP authentication service (address/url) | `org.scion.snap.auth.service` | `SCION_SNAP_AUTH_SERVICE`  |               | 
-| SNAP control plane endpoint (host:port)   | `org.scion.snap.controlPlane` | `SCION_SNAP_CONTROL_PLANE` |               | 
-| SNAP authentication token (dataplane)     | `org.scion.snap.authToken`    | `SCION_SNAP_AUTH_TOKEN`    |               | 
-| SNAP endhost API discovery endpoint       | `org.scion.snap.psDiscovery`  | `SCION_SNAP_PS_DISCOVERY`  |               |
+The SNAP control plane, which provides the address and key of the data plane, is advertised by the
+endhost API, unless it is set explicitly.
+
+| Option                                    | Java property                       | Environment variable           | Default value |
+|-------------------------------------------|-------------------------------------|--------------------------------|---------------|
+| Underlay: `udp`, `snap` or `auto`         | `org.scion.underlay.mode`           | `SCION_UNDERLAY_MODE`          | `udp`         |
+| SNAP authentication service (address/URL) | `org.scion.snap.auth.service`       | `SCION_SNAP_AUTH_SERVICE`      |               |
+| SNAP authentication key (API key)         | `org.scion.snap.auth.key`           | `SCION_SNAP_AUTH_KEY`          |               |
+| SNAP token (instead of an API key)        | `org.scion.snap.authToken`          | `SCION_SNAP_AUTH_TOKEN`        |               |
+| Endhost API, `;`-separated                | `org.scion.bootstrap.pathService`   | `SCION_BOOTSTRAP_PATH_SERVICE` |               |
+| Endhost API discovery service (URL)       | `org.scion.snap.psDiscovery`        | `SCION_SNAP_PS_DISCOVERY`      |               |
+| SNAP control plane (host:port or URL)     | `org.scion.snap.controlPlane`       | `SCION_SNAP_CONTROL_PLANE`     |               |
+
+Note: the SNAP data plane may reject a new tunnel from a local IP:port that was used by another
+tunnel shortly before, so avoid reusing a fixed local port in quick succession.
+
+For the design, see [doc/SnapArchitecture.md](doc/SnapArchitecture.md) and
+[doc/SnapChannelAbstraction.md](doc/SnapChannelAbstraction.md).
 
 ### Other Options
 
@@ -465,12 +452,6 @@ So, to activate SNAP, do one of the following:
 | Path expiry margin. Before sending a packet a new path is requested if the path is about to expire within X seconds. | `org.scion.pathExpiryMargin`        | `SCION_PATH_EXPIRY_MARGIN`        | `10`               |
 | Path polling interval. Interval at which a client may poll for new paths for connected channels or sockets.          | `org.scion.pathPollIntervalSec`     | `SCION_PATH_POLL_INTERVAL_SEC`    | `60`               |
 | Start SHIM. If not set, SHIM will be started unless the dispatcher port range is set to `all`.                       | `org.scion.shim`                    | `SCION_SHIM`                      |                    |
-
-### SNAP Troubleshooting
-
-One source of confusion can be that the SNAP service does not allow the same IP:port 
-of the source machine to be (easily) used by different connections. It blocks IP;port
-combination for several minutes before allowing connection from the same IP:port again.
 
 ## FAQ / Troubleshooting
 

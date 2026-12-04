@@ -89,8 +89,9 @@ public final class Scion {
    * control-plane API) to bootstrap. Services created with this method will never be returned by
    * {@link #defaultService()}.
    *
-   * <p>Unlike {@link #defaultService()}, this always resolves SNAP dataplane info too when SNAP is
-   * enabled ({@code org.scion.underlay.mode}/{@code SCION_UNDERLAY_MODE}), at construction time.
+   * <p>If SNAP is enabled ({@code SCION_UNDERLAY_MODE}), the SNAP data plane is resolved when the
+   * service is created. A configured SNAP token ({@code SCION_SNAP_AUTH_TOKEN}) is used, but no
+   * token is obtained with an API key.
    *
    * @param pathServiceAddress address (or {@code ;}-joined candidate list) of the endhost-API path
    *     service.

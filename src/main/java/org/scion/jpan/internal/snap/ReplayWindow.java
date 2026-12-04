@@ -28,7 +28,7 @@ import java.util.Arrays;
  * only AFTER the packet has been successfully authenticated, so that forged packets cannot advance
  * the window. Not thread-safe; callers must synchronize.
  */
-class ReplayWindow {
+final class ReplayWindow {
 
   private static final int WORD_BITS = 64;
   private static final int WORDS = 16; // same as ana-gotatun: tolerates 1024 reordered packets
@@ -43,12 +43,6 @@ class ReplayWindow {
 
   /** One more than the highest counter seen so far (unsigned). */
   private long next;
-
-  /** Forgets all received counters, e.g. when a new session is established. */
-  void reset() {
-    Arrays.fill(bitmap, 0);
-    next = 0;
-  }
 
   /** Returns true if {@code counter} has not been seen yet and is not too old. */
   boolean willAccept(long counter) {

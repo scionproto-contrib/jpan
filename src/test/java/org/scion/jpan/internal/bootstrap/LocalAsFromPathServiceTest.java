@@ -118,7 +118,7 @@ class LocalAsFromPathServiceTest {
     // because this host can reach two tenant ASes through two different SNAP nodes -- JPAN only
     // looks at the first one (LocalAsFromPathService uses u.getSnap().getSnaps(0) exclusively).
     // The second node's ISD/AS set is silently dropped from localAS.getIsdAses(), even though both
-    // nodes are preserved in localAS.getSnapControlNodes(). A real fix needs ScionService to
+    // nodes are preserved in localAS.getSnapControlAddresses(). A real fix needs ScionService to
     // resolve and hold a dataplane connection per SnapControlNode, keyed by reachable ISD/AS, not
     // just one.
     long secondSnapIsdAs = ScionUtil.parseIA("64-3:0:0");
@@ -144,7 +144,7 @@ class LocalAsFromPathServiceTest {
     LocalAS localAS = LocalAsFromPathService.create(mock.getUrl(), null, TrcStore.createEmpty());
 
     // Both SNAP nodes are preserved as raw data...
-    assertEquals(2, localAS.getSnapControlNodes().size());
+    assertEquals(2, localAS.getSnapControlAddresses().size());
     // ...but only the first one's ISD/AS actually becomes reachable. The second SNAP node's AS is
     // silently unreachable through this LocalAS/ScionService instance.
     assertEquals(Collections.singletonList(SNAP_ISD_AS), localAS.getIsdAses());

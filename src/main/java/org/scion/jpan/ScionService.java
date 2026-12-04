@@ -57,7 +57,7 @@ public class ScionService {
   private final ControlServiceGrpc controlService;
   private final PathServiceRpc pathService;
   private final DaemonServiceGrpc daemonService;
-  private final SnapDataplaneDetails snapDataplaneDetails;
+  private final SnapDataPlane snapDataPlane;
 
   private final Thread shutdownHook;
 
@@ -75,7 +75,7 @@ public class ScionService {
     this.controlService = builder.controlService;
     this.pathService = builder.pathService;
     this.daemonService = builder.daemonService;
-    this.snapDataplaneDetails = builder.snapDataplaneDetails;
+    this.snapDataPlane = builder.snapDataPlane;
     this.shutdownHook = addShutdownHook();
   }
 
@@ -106,15 +106,18 @@ public class ScionService {
       case BOOTSTRAP_PATH_SERVICE:
       case BOOTSTRAP_SNAP:
         LOG.info("Bootstrapping with path service: {}", addressOrHost);
-        localAS =
-            checkStartShim(
-                ScionBootstrapper.fromPathService(addressOrHost, builder.snapTokenSource));
+        SnapTokenSource tokenSource = builder.snapTokenSource;
+        if (tokenSource == null) {
+          String token = getExplicitSnapToken(builder);
+          tokenSource = isEmpty(token) ? null : SnapTokenSource.ofStatic(token);
+        }
+        localAS = checkStartShim(ScionBootstrapper.fromPathService(addressOrHost, tokenSource));
         PathServiceRpc pathService = PathServiceRpc.create(localAS);
-        SnapDataplaneDetails snapDataplaneDetails = initializeSnapDataPlaneIfEnabled(localAS);
+        SnapDataPlane snapDataPlane = initializeSnapDataPlaneIfEnabled(localAS);
         return builder
             .localAs(localAS)
             .pathService(pathService)
-            .snapDetails(snapDataplaneDetails)
+            .snapDataPlane(snapDataPlane)
             .build();
       case BOOTSTRAP_VIA_DNS:
         LOG.info("Bootstrapping control service via DNS: {}", addressOrHost);
@@ -150,7 +153,7 @@ public class ScionService {
     }
   }
 
-  private static SnapDataplaneDetails initializeSnapDataPlaneIfEnabled(LocalAS localAS) {
+  private static SnapDataPlane initializeSnapDataPlaneIfEnabled(LocalAS localAS) {
     if (!Config.isUnderlaySnapAllowed()) {
       return null;
     }
@@ -162,7 +165,7 @@ public class ScionService {
       }
       return null;
     }
-    SnapDataplaneDetails dataPlane = snapControlClient.getDataPlaneAddress();
+    SnapDataPlane dataPlane = snapControlClient.getDataPlane();
     if (dataPlane == null && isSnapRequired) {
       throw new ScionRuntimeException(
           "SNAP is required, but the SNAP data plane address could not be retrieved from "
@@ -300,7 +303,7 @@ public class ScionService {
     } else if (authKey != null && authService == null) {
       throw new ScionRuntimeException("SNAP auth key is configured but no auth service is given");
     }
-    String apiToken = Config.getSnapAuthToken();
+    String apiToken = getExplicitSnapToken(builder);
     boolean isTokenFromApiKey = isEmpty(apiToken);
     String pathServices = Config.getPathService();
     String discoveryClient = Config.getSnapPathServiceDiscovery();
@@ -365,6 +368,13 @@ public class ScionService {
     return String.join(";", candidates);
   }
 
+  /**
+   * @return the token from {@link Builder#snapApiToken(String)}, or else the configured one.
+   */
+  private static String getExplicitSnapToken(Builder<?> builder) {
+    return builder.snapApiToken != null ? builder.snapApiToken : Config.getSnapAuthToken();
+  }
+
   private static boolean isEmpty(String s) {
     return s == null || s.isEmpty();
   }
@@ -405,8 +415,8 @@ public class ScionService {
     if (pathService != null) {
       pathService.close();
     }
-    if (snapDataplaneDetails != null) {
-      snapDataplaneDetails.close();
+    if (snapDataPlane != null) {
+      snapDataPlane.close();
     }
     if (localAS != null) {
       // Stops the renewal of a token obtained with an API key.
@@ -538,7 +548,7 @@ public class ScionService {
   private List<Path> getPaths(ScionAddress dstAddress, int dstPort) {
     List<PathMetadata> paths = getPathList(dstAddress.getIsdAs());
     List<Path> scionPaths = new ArrayList<>(paths.size());
-    boolean isSnap = snapDataplaneDetails != null;
+    boolean isSnap = snapDataPlane != null;
     for (PathMetadata meta : paths) {
       scionPaths.add(
           RequestPath.create(meta, dstAddress.getInetAddress(), dstPort, localAS, isSnap));
@@ -612,11 +622,8 @@ public class ScionService {
     return localAS.getBorderRouterAddress(interfaceID);
   }
 
-  // Public (not just package-private) so that org.scion.jpan.internal.SelectingDatagramChannel
-  // (used by ScionDatagramSocket) can wire up SNAP the same way ScionDatagramChannel.Builder does.
-  @Deprecated // Internal method, do not use!
-  public SnapDataplaneDetails getSnapDataPlane() {
-    return snapDataplaneDetails;
+  protected SnapDataPlane getSnapDataPlane() {
+    return snapDataPlane;
   }
 
   protected ControlServiceGrpc getControlServiceConnection() {
@@ -636,7 +643,9 @@ public class ScionService {
     protected ControlServiceGrpc controlService;
     protected PathServiceRpc pathService;
     protected DaemonServiceGrpc daemonService;
-    protected SnapDataplaneDetails snapDataplaneDetails;
+    SnapDataPlane snapDataPlane;
+    String snapApiToken;
+    // Set by the bootstrap, takes precedence over snapApiToken.
     SnapTokenSource snapTokenSource;
 
     public static Builder<ScionService> create() {
@@ -668,13 +677,20 @@ public class ScionService {
       return this;
     }
 
-    public Builder<T> snapDetails(SnapDataplaneDetails snapDataplaneDetails) {
-      this.snapDataplaneDetails = snapDataplaneDetails;
+    Builder<T> snapDataPlane(SnapDataPlane snapDataPlane) {
+      this.snapDataPlane = snapDataPlane;
       return this;
     }
 
+    /**
+     * Sets a SNAP token. It takes precedence over a configured token ({@code
+     * SCION_SNAP_AUTH_TOKEN}) and API key. Like a configured token, it is never renewed.
+     *
+     * @param apiToken the SNAP token
+     * @return this builder
+     */
     public Builder<T> snapApiToken(String apiToken) {
-      this.snapTokenSource = SnapTokenSource.ofStatic(apiToken);
+      this.snapApiToken = apiToken;
       return this;
     }
   }

@@ -537,7 +537,7 @@ class SnapTunnelTest {
   void ensureConnected_ipv6BoundChannel_failsFastInsteadOfTimingOut() throws IOException {
     // An INET6 channel can send to the IPv4 mock, but never matches its response.
     DatagramChannel ipv6Channel = DatagramChannel.open(StandardProtocolFamily.INET6);
-    SnapTunnel tunnel = build(tunnel().underlay(ipv6Channel));
+    SnapTunnel tunnel = build(tunnel().channel(ipv6Channel));
 
     long startNanos = System.nanoTime();
     SnapHandshakeException ex =

@@ -65,7 +65,7 @@ class SnapControlClientWhiteboxTest {
 
   @Test
   void parseAddress_valid_returnsCorrectSocketAddress() {
-    InetSocketAddress addr = (InetSocketAddress) SnapControlClient.parseAddress("127.0.0.1:1234");
+    InetSocketAddress addr = SnapControlClient.parseAddress("127.0.0.1:1234");
     assertEquals("127.0.0.1", addr.getHostString());
     assertEquals(1234, addr.getPort());
   }
@@ -109,7 +109,7 @@ class SnapControlClientWhiteboxTest {
 
     SnapControlClient client = new SnapControlClient("https://localhost:" + server.getPort(), null);
 
-    assertNotNull(client.getDataPlaneAddress());
+    assertNotNull(client.getDataPlane());
   }
 
   @Test
@@ -130,18 +130,18 @@ class SnapControlClientWhiteboxTest {
 
     SnapControlClient client = new SnapControlClient("https://localhost:" + server.getPort(), null);
 
-    assertNull(client.getDataPlaneAddress());
+    assertNull(client.getDataPlane());
   }
 
   // -------------------------------------------------------------------------
-  // getDataPlaneAddress()
+  // getDataPlane()
   // -------------------------------------------------------------------------
 
   @Test
   void getDataPlaneAddress_unreachableServer_returnsNull() throws Exception {
     SnapControlClient client = new SnapControlClient("http://127.0.0.1:" + findDeadPort(), null);
 
-    assertNull(client.getDataPlaneAddress());
+    assertNull(client.getDataPlane());
   }
 
   @Test
@@ -155,7 +155,7 @@ class SnapControlClientWhiteboxTest {
 
     SnapControlClient client = new SnapControlClient(url, null);
 
-    assertNull(client.getDataPlaneAddress());
+    assertNull(client.getDataPlane());
   }
 
   @Test
@@ -169,7 +169,7 @@ class SnapControlClientWhiteboxTest {
 
     SnapControlClient client = new SnapControlClient(url, null);
 
-    assertNull(client.getDataPlaneAddress());
+    assertNull(client.getDataPlane());
   }
 
   // -------------------------------------------------------------------------
@@ -238,7 +238,7 @@ class SnapControlClientWhiteboxTest {
     String url = startServer(validGetDataPlaneAddressResponse());
 
     SnapControlClient client = new SnapControlClient(url, SnapTokenSource.ofStatic(token));
-    client.getDataPlaneAddress();
+    client.getDataPlane();
 
     RecordedRequest recorded = server.takeRequest(2, TimeUnit.SECONDS);
     assertNotNull(recorded);
@@ -250,7 +250,7 @@ class SnapControlClientWhiteboxTest {
     String url = startServer(validGetDataPlaneAddressResponse());
 
     SnapControlClient client = new SnapControlClient(url, null);
-    client.getDataPlaneAddress();
+    client.getDataPlane();
 
     RecordedRequest recorded = server.takeRequest(2, TimeUnit.SECONDS);
     assertNotNull(recorded);
