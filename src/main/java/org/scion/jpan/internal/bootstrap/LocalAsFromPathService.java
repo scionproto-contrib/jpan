@@ -70,7 +70,7 @@ public class LocalAsFromPathService {
         snList,
         Collections.emptyList(),
         brList,
-        getSnapControlNodes(u),
+        getSnapControlAddresses(u),
         tokenSource,
         trcStore);
   }
@@ -96,19 +96,18 @@ public class LocalAsFromPathService {
     return list;
   }
 
-  private static List<LocalAS.SnapControlNode> getSnapControlNodes(
-      Underlays.ListUnderlaysResponse u) {
+  private static List<String> getSnapControlAddresses(Underlays.ListUnderlaysResponse u) {
     if (!u.hasSnap()) {
       LOG.debug("ListUnderlays response has no snap field");
       return Collections.emptyList();
     }
-    List<LocalAS.SnapControlNode> snaps = new ArrayList<>();
+    List<String> snaps = new ArrayList<>();
     for (Underlays.Snap snap : u.getSnap().getSnapsList()) {
       LOG.debug(
           "ListUnderlays snap node: address={} isd_ases={}",
           snap.getAddress(),
           snap.getIsdAsesList());
-      snaps.add(new LocalAS.SnapControlNode(snap.getAddress()));
+      snaps.add(snap.getAddress());
     }
     if (snaps.isEmpty()) {
       LOG.debug("ListUnderlays snap field present but snap list is empty");

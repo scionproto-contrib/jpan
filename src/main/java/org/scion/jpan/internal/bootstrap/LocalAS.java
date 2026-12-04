@@ -26,7 +26,7 @@ public class LocalAS {
   private final List<ServiceNode> controlServices;
   private final List<ServiceNode> discoveryServices;
   private final List<BorderRouter> borderRouters;
-  private final List<SnapControlNode> snapControlNodes;
+  private final List<String> snapControlAddresses;
   private final Map<Integer, BorderRouter> interfaceIDs;
   private final List<Long> localIsdAs;
   private final boolean isCoreAs;
@@ -46,7 +46,7 @@ public class LocalAS {
       List<ServiceNode> controlServices,
       List<ServiceNode> discoveryServices,
       List<BorderRouter> borderRouters,
-      List<SnapControlNode> snapControlNodes,
+      List<String> snapControlAddresses,
       SnapTokenSource snapTokenSource,
       TrcStore trcStore) {
     this.localIsdAs = Collections.unmodifiableList(localIsdAs);
@@ -56,7 +56,7 @@ public class LocalAS {
     this.controlServices = controlServices;
     this.discoveryServices = discoveryServices;
     this.borderRouters = borderRouters;
-    this.snapControlNodes = snapControlNodes;
+    this.snapControlAddresses = snapControlAddresses;
     this.interfaceIDs = initInterfaceIDs(borderRouters);
     this.snapTokenSource =
         snapTokenSource != null ? snapTokenSource : SnapTokenSource.ofStatic(null);
@@ -155,8 +155,8 @@ public class LocalAS {
     return Collections.unmodifiableList(borderRouters);
   }
 
-  public List<SnapControlNode> getSnapControlNodes() {
-    return Collections.unmodifiableList(snapControlNodes);
+  public List<String> getSnapControlAddresses() {
+    return Collections.unmodifiableList(snapControlAddresses);
   }
 
   public static class BorderRouter {
@@ -196,18 +196,6 @@ public class LocalAS {
     @Override
     public String toString() {
       return "{" + "name='" + name + '\'' + ", ipString='" + ipString + '\'' + '}';
-    }
-  }
-
-  public static class SnapControlNode {
-    private final String address;
-
-    SnapControlNode(String address) {
-      this.address = address;
-    }
-
-    public String getAddress() {
-      return address;
     }
   }
 

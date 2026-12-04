@@ -14,8 +14,6 @@
 
 package org.scion.jpan;
 
-import java.io.IOException;
-import java.net.InetAddress;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 
@@ -27,7 +25,14 @@ public class SnapEchoDemo {
   public static void main(String[] args) throws Exception {
     System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap");
 
-    Cli cli = Cli.parse(args);
+    EchoOptions echo = new EchoOptions();
+    SnapDemoBootstrap.Cli cli =
+        SnapDemoBootstrap.Cli.parse(
+            args,
+            "snap-ping-demo.txt",
+            "SnapEchoDemo",
+            " [--count N] [--interval-ms MS] [--payload TEXT]",
+            echo::accept);
 
     ScionService service = Scion.defaultService();
     long destinationIa = ScionUtil.parseIA(cli.destinationIa);
@@ -37,7 +42,7 @@ public class SnapEchoDemo {
       sender.setTimeOut(cli.timeoutMs);
 
       Path path = service.getPaths(destinationIa, cli.destinationIp, Constants.SCMP_PORT).get(0);
-      byte[] payload = cli.payload.getBytes(StandardCharsets.UTF_8);
+      byte[] payload = echo.payload.getBytes(StandardCharsets.UTF_8);
 
       System.out.println(
           "PING "
@@ -51,7 +56,7 @@ public class SnapEchoDemo {
 
       int transmitted = 0;
       int received = 0;
-      for (int sequence = 0; sequence < cli.count; sequence++) {
+      for (int sequence = 0; sequence < echo.count; sequence++) {
         transmitted++;
         Scmp.EchoMessage reply = sender.sendEchoRequest(path, ByteBuffer.wrap(payload));
         if (reply.isTimedOut()) {
@@ -72,8 +77,8 @@ public class SnapEchoDemo {
                   + "ms");
         }
 
-        if (sequence + 1 < cli.count) {
-          Thread.sleep(cli.intervalMs);
+        if (sequence + 1 < echo.count) {
+          Thread.sleep(echo.intervalMs);
         }
       }
 
@@ -96,122 +101,26 @@ public class SnapEchoDemo {
     }
   }
 
-  private static final class Cli {
-    final String destinationIa;
-    final InetAddress destinationIp;
-    final int localPort;
-    final int count;
-    final int timeoutMs;
-    final int intervalMs;
-    final String payload;
+  /** The echo-specific options. */
+  private static final class EchoOptions {
+    int count = 1;
+    int intervalMs = 1000;
+    String payload = "";
 
-    private Cli(
-        String destinationIa,
-        InetAddress destinationIp,
-        int localPort,
-        int count,
-        int timeoutMs,
-        int intervalMs,
-        String payload) {
-      this.destinationIa = destinationIa;
-      this.destinationIp = destinationIp;
-      this.localPort = localPort;
-      this.count = count;
-      this.timeoutMs = timeoutMs;
-      this.intervalMs = intervalMs;
-      this.payload = payload;
-    }
-
-    static Cli parse(String[] args) throws IOException {
-      args = SnapDemoBootstrap.readArgsOrDefaultFile(args, "snap-ping-demo.txt");
-
-      String destination = null;
-      String endhostApi = null;
-      String discoveryEndpoint = null;
-      String snapControl = null;
-      int localPort = 0;
-      int count = 1;
-      String authKeyFile = null;
-      String snapTokenFile = null;
-      int timeoutMs = 3000;
-      int intervalMs = 1000;
-      String payload = "";
-
-      for (int i = 0; i < args.length; i++) {
-        if (args[i].trim().isEmpty() || args[i].trim().startsWith("//")) {
-          continue;
-        }
-        switch (args[i]) {
-          case "--endhost-api":
-            endhostApi = args[++i];
-            System.setProperty(Constants.PROPERTY_BOOTSTRAP_PATH_SERVICE, endhostApi);
-            break;
-          case "--discovery":
-            discoveryEndpoint = args[++i];
-            System.setProperty(Constants.PROPERTY_SNAP_PATH_SERVICE_DISCOVERY, discoveryEndpoint);
-            break;
-          case "--snap-control":
-            snapControl = args[++i];
-            System.setProperty(Constants.PROPERTY_SNAP_CONTROL_PLANE, snapControl);
-            break;
-          case "--port":
-            localPort = Integer.parseInt(args[++i]);
-            break;
-          case "--count":
-            count = Integer.parseInt(args[++i]);
-            break;
-          case "--auth-key":
-            authKeyFile = args[++i];
-            SnapDemoBootstrap.configureAuthKey(authKeyFile);
-            break;
-          case "--snap-token":
-            snapTokenFile = args[++i];
-            SnapDemoBootstrap.configureSnapToken(snapTokenFile);
-            break;
-          case "--timeout-ms":
-            timeoutMs = Integer.parseInt(args[++i]);
-            break;
-          case "--interval-ms":
-            intervalMs = Integer.parseInt(args[++i]);
-            break;
-          case "--payload":
-            payload = args[++i];
-            break;
-          case "--log":
-            SnapDemoBootstrap.configureLogging(args[++i]);
-            break;
-          default:
-            if (args[i].startsWith("--")) {
-              throw new IllegalArgumentException("Unknown arg: " + args[i]);
-            }
-            if (destination != null) {
-              throw new IllegalArgumentException("Only one destination may be specified");
-            }
-            destination = args[i];
-        }
+    boolean accept(String option, String value) {
+      switch (option) {
+        case "--count":
+          count = Integer.parseInt(value);
+          return true;
+        case "--interval-ms":
+          intervalMs = Integer.parseInt(value);
+          return true;
+        case "--payload":
+          payload = value;
+          return true;
+        default:
+          return false;
       }
-
-      if (destination == null || (snapTokenFile == null && authKeyFile == null)) {
-        throw new IllegalArgumentException(usage());
-      }
-
-      SnapDemoBootstrap.Destination dst = SnapDemoBootstrap.parseDestination(destination);
-
-      if (endhostApi == null && discoveryEndpoint == null) {
-        throw new IllegalArgumentException(usage());
-      }
-
-      System.out.println(
-          "Using SNAP underlay via Endhost API "
-              + SnapDemoBootstrap.endhostApiDescription(endhostApi, discoveryEndpoint));
-
-      return new Cli(dst.isdAs, dst.ip, localPort, count, timeoutMs, intervalMs, payload);
-    }
-
-    private static String usage() {
-      return "Usage: SnapEchoDemo DEST_IA,[IP] (--endhost-api URL | --discovery URL) "
-          + "--port PORT --count N --snap-token FILE [--snap-control URL] [--timeout-ms MS] "
-          + "[--interval-ms MS] [--payload TEXT] [--log LEVEL]";
     }
   }
 }

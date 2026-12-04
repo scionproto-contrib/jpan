@@ -26,7 +26,7 @@ import org.slf4j.LoggerFactory;
  * The client's static identity: a key pair that is generated once and reused across re-handshakes
  * and re-registrations, and the PSK share that the SNAP control plane returns when the public key
  * is registered. Like the Rust client's {@code SnapTunEndpoint}, all tunnels to a SNAP data plane
- * share one identity (see {@link SnapDataplaneDetails}), so it is registered only once.
+ * share one identity (see {@link SnapDataPlane}), so it is registered only once.
  *
  * <p>Without a control client, nothing is registered and the PSK is all zeros.
  */

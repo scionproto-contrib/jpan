@@ -45,7 +45,7 @@ public final class SnapUnderlay implements Underlay {
    * @return {@code null} if {@code dp} is {@code null} -- callers should treat that as "use a plain
    *     UDP underlay instead."
    */
-  public static SnapUnderlay tryCreate(SnapDataplaneDetails dp, DatagramChannel channel) {
+  public static SnapUnderlay tryCreate(SnapDataPlane dp, DatagramChannel channel) {
     if (dp == null) {
       return null;
     }
@@ -65,7 +65,7 @@ public final class SnapUnderlay implements Underlay {
       SnapIdentity identity) {
     SnapTunnel tunnel =
         SnapTunnel.builder(dataPlaneAddress, peerStaticKey)
-            .underlay(channel)
+            .channel(channel)
             .identity(identity)
             .build();
     return new SnapUnderlay(tunnel);

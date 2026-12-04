@@ -42,6 +42,10 @@ public class PackageVisibilityHelper {
     Constants.debugIgnoreEnvironment = flag;
   }
 
+  public static ScionService bootstrapService(ScionService.Builder<ScionService> builder) {
+    return ScionService.bootstrapService(builder);
+  }
+
   public static ControlServiceGrpc getControlService(ScionService ss) {
     return ss.getControlServiceConnection();
   }
@@ -53,7 +57,7 @@ public class PackageVisibilityHelper {
    * resolved their own, distinct SNAP dataplane rather than accidentally sharing one.
    */
   public static InetSocketAddress getSnapDataPlaneAddress(ScionService ss) {
-    org.scion.jpan.internal.snap.SnapDataplaneDetails dp = ss.getSnapDataPlane();
+    org.scion.jpan.internal.snap.SnapDataPlane dp = ss.getSnapDataPlane();
     return dp == null ? null : dp.getAddress();
   }
 

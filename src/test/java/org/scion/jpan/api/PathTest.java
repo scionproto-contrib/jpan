@@ -200,7 +200,7 @@ class PathTest {
         List<ServiceNode> controlServices,
         List<ServiceNode> discoveryServices,
         List<BorderRouter> borderRouters,
-        List<SnapControlNode> snapControlNodes,
+        List<String> snapControlAddresses,
         SnapTokenSource snapTokenSource,
         TrcStore trcStore) {
       super(
@@ -211,7 +211,7 @@ class PathTest {
           controlServices,
           discoveryServices,
           borderRouters,
-          snapControlNodes,
+          snapControlAddresses,
           snapTokenSource,
           trcStore);
     }
