@@ -162,7 +162,7 @@ final class SnapTunnel {
   private boolean channelFamilyChecked;
 
   // Emulated blocking mode for receivePacket() -- see configureBlocking(). The real channel
-  // channel always stays non-blocking at the OS/NIO level; this only controls whether
+  // always stays non-blocking at the OS/NIO level; this only controls whether
   // receivePacket() waits (via the selector) instead of returning null immediately.
   private volatile boolean blocking;
 
@@ -203,8 +203,8 @@ final class SnapTunnel {
 
   /**
    * Configures whether {@link #receivePacket} blocks until data is available or returns {@code
-   * null} immediately -- mirrors {@link DatagramChannel#configureBlocking}. The real channel
-   * channel always stays non-blocking at the OS/NIO level; "blocking" is emulated at this level.
+   * null} immediately -- mirrors {@link DatagramChannel#configureBlocking}. The real channel always
+   * stays non-blocking at the OS/NIO level; "blocking" is emulated at this level.
    */
   void configureBlocking(boolean block) {
     this.blocking = block;
@@ -307,16 +307,16 @@ final class SnapTunnel {
 
   /** Registers the identity if necessary. Called under the instance lock. */
   private void ensureIdentityRegistered() throws IOException {
-    byte[] presharedKey;
+    boolean registered;
     try {
-      presharedKey = identity.ensureRegistered(closedLatch);
+      registered = identity.ensureRegistered(closedLatch);
     } catch (InterruptedException e) {
       // await() cleared the interrupt status. Restore it: like an interruptible NIO channel, a
       // ClosedByInterruptException leaves the thread's interrupt status set.
       Thread.currentThread().interrupt();
       throw closeByInterrupt();
     }
-    if (presharedKey == null) {
+    if (!registered) {
       ensureOpen(); // closed during the registration backoff
     }
   }
@@ -992,8 +992,7 @@ final class SnapTunnel {
   }
 
   // Like the Rust client (ana-gotatun's Handshake::inc_index() with index 0): the upper 24 bits
-  // stay
-  // fixed, the low 8 bits count up cyclically.
+  // stay fixed, the low 8 bits count up cyclically.
   private int incrementLocalIndex() {
     int index = nextIndex;
     int idx8 = index & 0xff;

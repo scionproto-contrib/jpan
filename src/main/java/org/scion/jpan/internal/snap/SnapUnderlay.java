@@ -49,24 +49,10 @@ public final class SnapUnderlay implements Underlay {
     if (dp == null) {
       return null;
     }
-    return SnapUnderlay.create(
-        channel, dp.getAddress(), dp.getSnapStaticX25519(), dp.getIdentity());
-  }
-
-  /**
-   * Builds a SNAP tunnel from already-resolved SNAP dataplane configuration.
-   *
-   * @param channel the channel for the tunnel, or {@code null} for a new IPv4 channel
-   */
-  private static SnapUnderlay create(
-      DatagramChannel channel,
-      InetSocketAddress dataPlaneAddress,
-      byte[] peerStaticKey,
-      SnapIdentity identity) {
     SnapTunnel tunnel =
-        SnapTunnel.builder(dataPlaneAddress, peerStaticKey)
+        SnapTunnel.builder(dp.getAddress(), dp.getSnapStaticX25519())
             .channel(channel)
-            .identity(identity)
+            .identity(dp.getIdentity())
             .build();
     return new SnapUnderlay(tunnel);
   }

@@ -17,6 +17,7 @@ package org.scion.jpan.internal.snap;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
@@ -36,80 +37,15 @@ import org.bouncycastle.crypto.params.X25519PublicKeyParameters;
  */
 final class NoiseHandshake {
 
-  private static final byte[] LABEL_MAC1 =
-      "mac1----".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
-  private static final byte[] LABEL_COOKIE =
-      "cookie--".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+  private static final byte[] LABEL_MAC1 = "mac1----".getBytes(StandardCharsets.US_ASCII);
+  private static final byte[] LABEL_COOKIE = "cookie--".getBytes(StandardCharsets.US_ASCII);
+  // The standard WireGuard values: Ci = HASH(CONSTRUCTION), Hi = HASH(Ci || IDENTIFIER).
   private static final byte[] INITIAL_CHAIN_KEY =
-      new byte[] {
-        96,
-        (byte) 226,
-        109,
-        (byte) 174,
-        (byte) 243,
-        39,
-        (byte) 239,
-        (byte) 192,
-        46,
-        (byte) 195,
-        53,
-        (byte) 226,
-        (byte) 160,
-        37,
-        (byte) 210,
-        (byte) 208,
-        22,
-        (byte) 235,
-        66,
-        6,
-        (byte) 248,
-        114,
-        119,
-        (byte) 245,
-        45,
-        56,
-        (byte) 209,
-        (byte) 152,
-        (byte) 139,
-        120,
-        (byte) 205,
-        54
-      };
+      b2sHash("Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s".getBytes(StandardCharsets.US_ASCII));
   private static final byte[] INITIAL_CHAIN_HASH =
-      new byte[] {
-        34,
-        17,
-        (byte) 179,
-        97,
-        8,
-        26,
-        (byte) 197,
-        102,
-        105,
-        18,
-        67,
-        (byte) 219,
-        69,
-        (byte) 138,
-        (byte) 213,
-        50,
-        45,
-        (byte) 156,
-        108,
-        102,
-        34,
-        (byte) 147,
-        (byte) 232,
-        (byte) 183,
-        14,
-        (byte) 225,
-        (byte) 156,
-        101,
-        (byte) 186,
-        7,
-        (byte) 158,
-        (byte) 243
-      };
+      b2sHash(
+          INITIAL_CHAIN_KEY,
+          "WireGuard v1 zx2c4 Jason@zx2c4.com".getBytes(StandardCharsets.US_ASCII));
   private static final int KEY_LEN = 32;
 
   /**
@@ -370,6 +306,10 @@ final class NoiseHandshake {
     out.putLong(secs + tai64Base);
     out.putInt((int) nanos);
     return out.array();
+  }
+
+  private static byte[] b2sHash(byte[] data) {
+    return b2sHash(data, new byte[0]);
   }
 
   private static byte[] b2sHash(byte[] data1, byte[] data2) {

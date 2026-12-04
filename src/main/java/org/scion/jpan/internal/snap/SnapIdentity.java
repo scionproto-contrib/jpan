@@ -85,26 +85,26 @@ final class SnapIdentity {
    * retried with exponential backoff. Concurrent callers (other tunnels) wait until it is done.
    *
    * @param cancel ends the backoff between attempts as soon as it is counted down
-   * @return the current PSK share, or {@code null} if {@code cancel} was counted down first.
+   * @return {@code true} if registered, {@code false} if {@code cancel} was counted down first.
    * @throws SnapHandshakeException if the registration failed {@code REGISTRATION_MAX_ATTEMPTS}
    *     times.
    * @throws InterruptedException if the thread was interrupted during the backoff.
    */
-  synchronized byte[] ensureRegistered(CountDownLatch cancel)
+  synchronized boolean ensureRegistered(CountDownLatch cancel)
       throws SnapHandshakeException, InterruptedException {
     if (presharedKey != null) {
-      return presharedKey;
+      return true;
     }
     if (controlClient == null) {
       presharedKey = new byte[32];
-      return presharedKey;
+      return true;
     }
     long delayMillis = registrationMinDelayMillis;
     for (int attempt = 1; ; attempt++) {
       try {
         presharedKey = controlClient.registerSnapTunIdentity(staticPublic);
         log.debug("Registered identity");
-        return presharedKey;
+        return true;
       } catch (ScionRuntimeException e) {
         if (attempt >= REGISTRATION_MAX_ATTEMPTS) {
           throw new SnapHandshakeException(
@@ -118,7 +118,7 @@ final class SnapIdentity {
       }
       // Unlike Thread.sleep(), this returns as soon as `cancel` is counted down.
       if (cancel.await(delayMillis, TimeUnit.MILLISECONDS)) {
-        return null;
+        return false;
       }
       delayMillis =
           Math.min(

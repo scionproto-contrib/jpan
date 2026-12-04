@@ -17,7 +17,12 @@ package org.scion.jpan.internal.snap;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.IOException;
+import okhttp3.mockwebserver.MockResponse;
+import okhttp3.mockwebserver.MockWebServer;
+import okio.Buffer;
 import org.junit.jupiter.api.Test;
+import org.scion.jpan.ScionRuntimeException;
+import org.scion.jpan.proto.snap.aa.AuthServiceOuterClass;
 import org.scion.jpan.testutil.MockSnapApiTokenService;
 
 class AAClientTest {
@@ -42,6 +47,22 @@ class AAClientTest {
 
       assertEquals(MockSnapApiTokenService.SNAP_TOKEN, result.snapToken);
       assertEquals(discoveryUrl, result.endhostApiDiscoveryUrl);
+    }
+  }
+
+  @Test
+  void fetch_responseWithoutToken_throws() throws IOException {
+    try (MockWebServer server = new MockWebServer()) {
+      byte[] body =
+          AuthServiceOuterClass.AuthenticateByKeyResponse.getDefaultInstance().toByteArray();
+      server.enqueue(
+          new MockResponse()
+              .addHeader("Content-Type", "application/proto")
+              .setBody(new Buffer().write(body)));
+      server.start();
+      String url = "http://127.0.0.1:" + server.getPort();
+
+      assertThrows(ScionRuntimeException.class, () -> AAClient.fetch("key", url));
     }
   }
 }

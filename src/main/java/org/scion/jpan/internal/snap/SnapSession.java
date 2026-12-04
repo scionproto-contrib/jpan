@@ -113,7 +113,6 @@ final class SnapSession {
       log.debug("SNAP decrypt: replayed or invalid counter {}", packet.counter);
       return null;
     }
-    log.debug("SNAP decrypt: ok, plaintext {} bytes (counter={})", result.length, packet.counter);
     return result;
   }
 

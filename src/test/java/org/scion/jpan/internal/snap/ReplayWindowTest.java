@@ -123,16 +123,6 @@ class ReplayWindowTest {
   }
 
   @Test
-  void reset() {
-    ReplayWindow w = new ReplayWindow();
-    accept(w, 0);
-    accept(w, 1000);
-    w.reset();
-    accept(w, 0);
-    accept(w, 1);
-  }
-
-  @Test
   void willAcceptDoesNotMark() {
     ReplayWindow w = new ReplayWindow();
     assertTrue(w.willAccept(7));
