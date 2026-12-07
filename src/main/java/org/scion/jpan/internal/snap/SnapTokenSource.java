@@ -47,6 +47,11 @@ import org.slf4j.LoggerFactory;
  * daemon thread shortly before the expiry. If renewal fails, it is retried after a delay. If the
  * token has expired anyway (e.g. after the host was suspended), {@link #getToken()} attempts a
  * synchronous renewal. Tokens without a parseable {@code exp} claim are never renewed.
+ *
+ * <p>Renewals never run in a tight loop: a token that is already expired by the local clock (e.g.
+ * because of clock skew) is renewed after the retry delay, any other token after at least {@link
+ * #MIN_RENEWAL_DELAY_MILLIS}. The AA service is called without holding the lock of this object, so
+ * {@link #getToken()} does not wait for a renewal while the current token is valid.
  */
 public final class SnapTokenSource {
 
@@ -56,6 +61,9 @@ public final class SnapTokenSource {
   static final long REFRESH_THRESHOLD_MILLIS = 60_000;
 
   static final long DEFAULT_RETRY_DELAY_MILLIS = 5_000;
+
+  /** Minimum delay before renewing a token that has not expired yet. */
+  static final long MIN_RENEWAL_DELAY_MILLIS = 1_000;
 
   // All null/0 for a static token source.
   private final String apiKey;
@@ -70,6 +78,8 @@ public final class SnapTokenSource {
   private long lastAttemptMillis;
   private ScheduledFuture<?> scheduled;
   private boolean closed;
+  // Whether a renewal (an AA service call) is in progress; only one runs at a time.
+  private boolean renewing;
 
   /**
    * @param token a fixed token, may be {@code null}
@@ -117,16 +127,35 @@ public final class SnapTokenSource {
   /**
    * @return the current token, or {@code null} if no token is available.
    */
-  public synchronized String getToken() {
-    long now = System.currentTimeMillis();
-    if (!closed
-        && expiresAtMillis > 0
-        && now >= expiresAtMillis
-        && now - lastAttemptMillis >= retryDelayMillis) {
+  public String getToken() {
+    synchronized (this) {
+      if (closed || !isExpired()) {
+        return token;
+      }
+      // An expired token is of no use: wait for a renewal that is in progress.
+      while (renewing && !closed) {
+        try {
+          wait();
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          return token;
+        }
+      }
+      if (closed
+          || !isExpired()
+          || System.currentTimeMillis() - lastAttemptMillis < retryDelayMillis) {
+        return token;
+      }
       LOG.info("SNAP token has expired, renewing synchronously.");
-      renew();
     }
-    return token;
+    renew();
+    synchronized (this) {
+      return token;
+    }
+  }
+
+  private boolean isExpired() {
+    return expiresAtMillis > 0 && System.currentTimeMillis() >= expiresAtMillis;
   }
 
   /**
@@ -144,30 +173,50 @@ public final class SnapTokenSource {
   /** Stops any background renewal. */
   public synchronized void close() {
     closed = true;
+    notifyAll();
     listeners.clear();
     if (executor != null) {
       executor.shutdownNow();
     }
   }
 
-  private synchronized void renewFromTimer() {
-    if (!closed) {
-      renew();
+  /**
+   * Fetches a new token from the AA service. The call is made without holding the lock of this
+   * object. If a renewal is already in progress, this does nothing: that renewal schedules the next
+   * one when it completes.
+   */
+  private void renew() {
+    synchronized (this) {
+      if (closed || renewing) {
+        return;
+      }
+      renewing = true;
+      lastAttemptMillis = System.currentTimeMillis();
     }
-  }
-
-  private synchronized void renew() {
-    lastAttemptMillis = System.currentTimeMillis();
-    String newToken;
+    String newToken = null;
+    RuntimeException failure = null;
     try {
       newToken = AAClient.fetch(apiKey, serverUrl).snapToken;
     } catch (RuntimeException e) {
-      LOG.warn("Renewing SNAP token failed, retrying in {} ms: {}", retryDelayMillis, e.toString());
-      schedule(retryDelayMillis);
-      return;
+      failure = e;
     }
-    LOG.debug("Renewed SNAP token.");
-    setToken(newToken);
+    synchronized (this) {
+      renewing = false;
+      notifyAll();
+      if (closed) {
+        return;
+      }
+      if (failure != null) {
+        LOG.warn(
+            "Renewing SNAP token failed, retrying in {} ms: {}",
+            retryDelayMillis,
+            failure.toString());
+        schedule(retryDelayMillis);
+        return;
+      }
+      LOG.debug("Renewed SNAP token.");
+      setToken(newToken);
+    }
     notifyListeners();
   }
 
@@ -183,8 +232,18 @@ public final class SnapTokenSource {
       return;
     }
     long lifetime = expiresAtMillis - now;
+    if (lifetime <= 0) {
+      LOG.warn(
+          "New SNAP token expired {} ms ago according to the local clock (clock skew?), renewing"
+              + " again in {} ms.",
+          -lifetime,
+          retryDelayMillis);
+    }
     long threshold = Math.min(REFRESH_THRESHOLD_MILLIS, Math.max(0, lifetime / 2));
-    schedule(Math.max(0, lifetime - threshold));
+    // Never renew in a tight loop, e.g. if every new token is (almost) expired.
+    long delay =
+        lifetime <= 0 ? retryDelayMillis : Math.max(MIN_RENEWAL_DELAY_MILLIS, lifetime - threshold);
+    schedule(delay);
   }
 
   private void schedule(long delayMillis) {
@@ -195,7 +254,7 @@ public final class SnapTokenSource {
       scheduled.cancel(false);
     }
     try {
-      scheduled = executor.schedule(this::renewFromTimer, delayMillis, TimeUnit.MILLISECONDS);
+      scheduled = executor.schedule(this::renew, delayMillis, TimeUnit.MILLISECONDS);
     } catch (RejectedExecutionException e) {
       // closed concurrently
     }
