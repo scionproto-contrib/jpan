@@ -44,6 +44,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.testutil.MockSnapService;
 import org.scion.jpan.testutil.TestUtil;
@@ -679,6 +681,52 @@ class SnapTunnelTest {
     assertEquals(1, mockSnapService.getCookieReplyCount());
     assertTrue(elapsedMs < 2000, "expected an immediate retry, took " + elapsedMs + "ms");
     assertEchoRoundTrip(tunnel, new byte[] {4, 2});
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void ensureConnected_forgedResponseBeforeRealOne_isIgnored(boolean lowOrderEphemeral)
+      throws IOException {
+    // Anyone who can spoof the data plane's address can send a response with a matching index. It
+    // must neither fail the handshake nor displace the real response (no retransmission needed).
+    mockSnapService.forgeHandshakeResponses(1, lowOrderEphemeral);
+    SnapTunnel tunnel = newTunnel();
+
+    long startNanos = System.nanoTime();
+    tunnel.ensureConnected();
+    long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000;
+
+    assertEquals(1, mockSnapService.getHandshakeInitCount());
+    assertTrue(elapsedMs < 2000, "expected no retransmission, took " + elapsedMs + "ms");
+    assertEchoRoundTrip(tunnel, new byte[] {1, 2, 3});
+  }
+
+  @Test
+  void rehandshake_forgedResponseBeforeRealOne_keepsTunnelOpen() throws IOException {
+    // Before, a forged response during a re-handshake was a permanent failure that closed the
+    // tunnel for good.
+    SnapTunnel tunnel = build(clockedTunnel());
+    assertEchoRoundTrip(tunnel, new byte[] {1, 2, 3});
+
+    mockSnapService.forgeHandshakeResponses(1, false);
+    expireSession();
+    tunnel.ensureConnected();
+
+    assertFalse(tunnel.isClosed());
+    assertEquals(2, mockSnapService.getHandshakeInitCount());
+    assertEquals(2, mockSnapService.getHandshakeCount());
+    assertEchoRoundTrip(tunnel, new byte[] {4, 5, 6});
+  }
+
+  @Test
+  void localIndex_isNotPredictable() throws IOException {
+    newTunnel().ensureConnected();
+    newTunnel().ensureConnected();
+
+    List<Integer> indices = mockSnapService.getHandshakeInitSenderIndices();
+    assertEquals(2, indices.size());
+    // The upper 24 bits are random per tunnel (equal by chance with probability 2^-24).
+    assertNotEquals(indices.get(0) & ~0xff, indices.get(1) & ~0xff, indices.toString());
   }
 
   @Test

@@ -425,7 +425,8 @@ otherwise UDP), and only if JPAN bootstraps via an endhost API. SNAP requires a 
   API discovery service (`SCION_SNAP_PS_DISCOVERY`). The token is not renewed.
 
 The SNAP control plane, which provides the address and key of the data plane, is advertised by the
-endhost API, unless it is set explicitly.
+endhost API, unless it is set explicitly. It must use https; plain http is only accepted for
+loopback addresses.
 
 | Option                                    | Java property                       | Environment variable           | Default value |
 |-------------------------------------------|-------------------------------------|--------------------------------|---------------|

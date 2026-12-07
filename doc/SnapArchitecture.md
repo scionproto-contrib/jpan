@@ -19,7 +19,9 @@ Each variable has a matching Java property, see `Constants`. The underlay mode
 (`SCION_UNDERLAY_MODE`: `udp`, `snap` or `auto`) decides whether SNAP is used.
 
 All HTTP services are called with `Authorization: Bearer <token>`. The endhost API receives the
-token only over https.
+token only over https. The SNAP control and snap-tun control services must use https (plain http
+is accepted only for loopback addresses, e.g. for tests); their addresses may come from an
+unauthenticated endhost API response.
 
 ## Bootstrap
 

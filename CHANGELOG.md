@@ -303,6 +303,15 @@ TODO Snap
 - SNAP: the SNAP control client verifies the server certificate against the host, like the Rust
   client. Before, IP addresses were not checked and a hostname mismatch was only logged.
   [#344](https://github.com/scionproto-contrib/jpan/pull/344)
+- SNAP security fixes:
+  - The SNAP control client refuses plain http (except to a loopback address). Before, the SNAP
+    token could be sent in cleartext, e.g. to a SNAP control address from an http endhost API
+    response.
+  - A forged handshake response (matching index, but not authentic) is ignored, like in
+    WireGuard. Before, it failed the handshake and, during a re-handshake, closed the tunnel for
+    good. A response with a low-order key no longer throws an unchecked exception.
+  - Local session indices are random instead of 1, 2, 3, ...
+  [#345](https://github.com/scionproto-contrib/jpan/pull/345)
 
 ## [0.8.2] - 2026-11-17
 

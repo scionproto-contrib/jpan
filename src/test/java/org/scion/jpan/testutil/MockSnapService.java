@@ -25,6 +25,7 @@ import java.nio.ByteOrder;
 import java.nio.channels.ClosedChannelException;
 import java.nio.channels.DatagramChannel;
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -185,6 +186,9 @@ public class MockSnapService implements AutoCloseable {
   private final AtomicInteger registerIdentityFailuresRemaining = new AtomicInteger();
   private final AtomicInteger handshakeInitCount = new AtomicInteger();
   private final AtomicInteger handshakeInitsToDrop = new AtomicInteger();
+  private final AtomicInteger forgedResponsesRemaining = new AtomicInteger();
+  private volatile boolean forgeLowOrderEphemeral;
+  private final List<Integer> handshakeInitSenderIndices = new CopyOnWriteArrayList<>();
   // WireGuard keepalives (data packets with empty plaintext) received from the client. Like a real
   // SNAP data plane, the mock consumes these instead of relaying them.
   private final AtomicInteger keepaliveCount = new AtomicInteger();
@@ -315,6 +319,24 @@ public class MockSnapService implements AutoCloseable {
     handshakeInitsToDrop.set(count);
   }
 
+  /**
+   * Answers the next {@code count} handshake initiations with a forged response first (correct
+   * receiver index, garbage content, as an off-path attacker could send it), followed by the real
+   * response.
+   *
+   * @param lowOrderEphemeral if true, the forged response carries an all-zero (low-order) ephemeral
+   *     key, otherwise a random one
+   */
+  public void forgeHandshakeResponses(int count, boolean lowOrderEphemeral) {
+    forgeLowOrderEphemeral = lowOrderEphemeral;
+    forgedResponsesRemaining.set(count);
+  }
+
+  /** The sender indices of all handshake initiations received, in order. */
+  public List<Integer> getHandshakeInitSenderIndices() {
+    return new ArrayList<>(handshakeInitSenderIndices);
+  }
+
   /** Number of handshake initiations received, including dropped ones. */
   public int getHandshakeInitCount() {
     return handshakeInitCount.get();
@@ -372,6 +394,10 @@ public class MockSnapService implements AutoCloseable {
           int type = ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN).getInt();
           if (type == TYPE_HANDSHAKE_INIT) {
             handshakeInitCount.incrementAndGet();
+            if (packet.length >= 8) {
+              handshakeInitSenderIndices.add(
+                  ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN).getInt(4));
+            }
             if (handshakeInitsToDrop.getAndUpdate(n -> n > 0 ? n - 1 : 0) > 0) {
               log.debug("Dropping SNAP handshake init from {}", sender);
               continue;
@@ -386,6 +412,11 @@ public class MockSnapService implements AutoCloseable {
             }
           } else if (type == TYPE_HANDSHAKE_INIT) {
             byte[] response = processHandshakeInit(packet);
+            if (response != null
+                && forgedResponsesRemaining.getAndUpdate(n -> n > 0 ? n - 1 : 0) > 0) {
+              dataplaneChannel.send(ByteBuffer.wrap(forgeResponse(response)), sender);
+              log.debug("Sent forged SNAP handshake response to {}", sender);
+            }
             if (response != null) {
               clientAddress = sender;
               handshakeCount.incrementAndGet();
@@ -409,6 +440,18 @@ public class MockSnapService implements AutoCloseable {
         }
       }
     }
+  }
+
+  /** A response with the same header as the real one, but a garbage (or low-order) payload. */
+  private byte[] forgeResponse(byte[] realResponse) {
+    byte[] forged = realResponse.clone();
+    byte[] payload = new byte[forged.length - 12];
+    new SecureRandom().nextBytes(payload);
+    if (forgeLowOrderEphemeral) {
+      Arrays.fill(payload, 0, 32, (byte) 0);
+    }
+    System.arraycopy(payload, 0, forged, 12, payload.length);
+    return forged;
   }
 
   private byte[] processHandshakeInit(byte[] packet) {
