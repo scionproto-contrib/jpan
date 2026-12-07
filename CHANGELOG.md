@@ -298,6 +298,8 @@ TODO Snap
   The API key tests now actually use the AA service. `MockNetwork2` clears the SNAP auth
   properties when closed.
   [#342](https://github.com/scionproto-contrib/jpan/pull/342)
+- SNAP cleanup: more cleanup and tests.
+  [#343](https://github.com/scionproto-contrib/jpan/pull/343)
 
 ## [0.8.2] - 2026-11-17
 
