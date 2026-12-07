@@ -20,6 +20,11 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -83,6 +88,33 @@ class SnapScionDatagramChannelTest {
           channel.bind(null);
         }
         assertEquals(1, nw.getSnapService().getHandshakeCount());
+      }
+    }
+  }
+
+  @Test
+  void close_abortsHandshakeInBind() throws Exception {
+    try (MockNetwork2 nw = MockNetwork2.startSnap(MockNetwork2.Topology.TINY4B, "ASff00_0_112")) {
+      nw.getSnapService().dropHandshakeInits(100);
+      ScionDatagramChannel channel =
+          ScionDatagramChannel.newBuilder().service(Scion.defaultService()).open();
+      ExecutorService pool = Executors.newFixedThreadPool(2);
+      try {
+        Future<?> bind = pool.submit(() -> channel.bind(null));
+        TestUtil.waitFor(
+            () -> nw.getSnapService().getHandshakeInitCount() >= 1, 5000, "handshake init");
+        // Before, close() waited for the lock that bind() holds during the handshake (up to 90 s).
+        Future<?> close =
+            pool.submit(
+                () -> {
+                  channel.close();
+                  return null;
+                });
+        assertThrows(ExecutionException.class, () -> bind.get(2, TimeUnit.SECONDS));
+        close.get(2, TimeUnit.SECONDS);
+      } finally {
+        pool.shutdownNow();
+        channel.close();
       }
     }
   }

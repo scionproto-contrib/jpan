@@ -325,6 +325,7 @@ TODO Snap
   - Re-handshake if data was sent but nothing was received for 15 s (like scion-sdk).
   - `auto` mode falls back to the other bootstrap methods if SNAP authentication/discovery fails.
   - Waiting for another tunnel's identity registration ends when the tunnel is closed.
+  - `close()` no longer waits for a running first handshake; it aborts it.
   - HTTP calls time out after `org.scion.controlPlane.timeoutMs`; docs and log messages fixed.
   [#348](https://github.com/scionproto-contrib/jpan/pull/348)
 

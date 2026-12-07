@@ -287,6 +287,8 @@ abstract class AbstractScionChannel<C extends AbstractScionChannel<?>> implement
 
   @Override
   public void close() throws IOException {
+    // Not under stateLock: bind() holds it during the first SNAP handshake, which this aborts.
+    underlay.close();
     synchronized (stateLock) {
       isConnected = false;
       if (pathSelectorForConnect != null) {
@@ -296,7 +298,6 @@ abstract class AbstractScionChannel<C extends AbstractScionChannel<?>> implement
         pathSelectorForConnectPath.close();
         pathSelectorForConnectPath = null;
       }
-      underlay.close();
     }
   }
 

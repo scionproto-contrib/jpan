@@ -572,6 +572,11 @@ class SnapTunnelTest {
     now.addAndGet(SnapTunnel.DEAD_PEER_TIMEOUT_NANOS);
     TestUtil.sleep(300);
     assertEquals(2, mockSnapService.getHandshakeCount());
+
+    // Sending data again re-arms the detection.
+    tunnel.sendPacket(new byte[] {1});
+    now.addAndGet(SnapTunnel.DEAD_PEER_TIMEOUT_NANOS);
+    TestUtil.waitFor(() -> mockSnapService.getHandshakeCount() >= 3, 2000, "third handshake");
   }
 
   @Test

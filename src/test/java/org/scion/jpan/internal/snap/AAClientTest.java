@@ -17,10 +17,12 @@ package org.scion.jpan.internal.snap;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.IOException;
+import java.util.concurrent.TimeUnit;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okio.Buffer;
 import org.junit.jupiter.api.Test;
+import org.scion.jpan.Constants;
 import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.proto.snap.aa.AuthServiceOuterClass;
 import org.scion.jpan.testutil.MockSnapApiTokenService;
@@ -35,6 +37,22 @@ class AAClientTest {
 
       assertEquals(MockSnapApiTokenService.SNAP_TOKEN, result.snapToken);
       assertNull(result.endhostApiDiscoveryUrl);
+    }
+  }
+
+  @Test
+  void fetch_slowServer_timesOut() throws IOException {
+    System.setProperty(Constants.PROPERTY_CONTROL_PLANE_TIMEOUT_MS, "200");
+    try (MockSnapApiTokenService aaService = MockSnapApiTokenService.start()) {
+      aaService.setResponseDelayMillis(3000);
+      long start = System.nanoTime();
+      // Before, OkHttp had no overall call timeout.
+      assertThrows(
+          ScionRuntimeException.class,
+          () -> AAClient.fetch(MockSnapApiTokenService.API_KEY, aaService.getBaseUrl()));
+      assertTrue(System.nanoTime() - start < TimeUnit.MILLISECONDS.toNanos(2000));
+    } finally {
+      System.clearProperty(Constants.PROPERTY_CONTROL_PLANE_TIMEOUT_MS);
     }
   }
 
