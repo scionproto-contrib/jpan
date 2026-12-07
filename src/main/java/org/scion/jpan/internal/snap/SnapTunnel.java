@@ -106,6 +106,8 @@ final class SnapTunnel {
   private final SecureRandom random = new SecureRandom();
   private final SnapIdentity identity;
 
+  // The upper 24 bits are random, so that an off-path attacker cannot guess the index of a pending
+  // handshake (see incrementLocalIndex()).
   private int nextIndex;
   // The current and the previous session, replaced together so that decrypt() never sees a
   // mixture of an old and a new pair.
@@ -141,8 +143,14 @@ final class SnapTunnel {
   // receivePacket().
   private boolean handshakePending;
   private int handshakeIndex;
-  private WireGuardPacket.HandshakeResponse handshakeResponse;
-  // A cookie reply to the pending handshake init, handed over like handshakeResponse. Only the
+  // The pending handshake init. A response is only handed over once it has been authenticated
+  // against it, so a forged response (anyone can send one with a matching index) can neither
+  // displace the real one nor fail the handshake.
+  private NoiseHandshake.Initiation handshakeInit;
+  private AuthenticatedResponse handshakeResult;
+  // Responses with a matching index that failed authentication during the current handshake.
+  private int unauthenticatedResponses;
+  // A cookie reply to the pending handshake init, handed over like handshakeResult. Only the
   // handshake waiter decrypts it and resends the init.
   private WireGuardPacket.CookieReply handshakeCookieReply;
   private final ArrayDeque<byte[]> receivedQueue = new ArrayDeque<>();
@@ -183,6 +191,7 @@ final class SnapTunnel {
     this.rekeyAttemptTimeMillis = builder.rekeyAttemptTimeMillis;
     this.rehandshakeBudgetMillis = builder.rehandshakeBudgetMillis;
     this.identity = builder.identity != null ? builder.identity : new SnapIdentity(null);
+    this.nextIndex = random.nextInt() & ~0xff;
     try {
       // SNAP requires an IPv4 channel: the data plane is IPv4-only, but a platform-default
       // DatagramChannel.open() can come back IPv6/dual-stack depending on the JVM/platform. That
@@ -452,6 +461,9 @@ final class SnapTunnel {
 
   private void handshake() throws IOException {
     ensureIdentityRegistered();
+    synchronized (stateLock) {
+      unauthenticatedResponses = 0;
+    }
 
     long attemptDeadlineNanos =
         System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(rekeyAttemptTimeMillis);
@@ -462,20 +474,21 @@ final class SnapTunnel {
         // Like WireGuard, every retransmission is a fresh handshake initiation with a new sender
         // index and ephemeral key.
         NoiseHandshake.Initiation next = buildHandshakeInit();
-        WireGuardPacket.HandshakeResponse response;
+        AuthenticatedResponse response;
         synchronized (stateLock) {
           // A response to the previous init may have been handed over just after its wait timed
           // out. Use it instead of discarding it.
-          response = handshakeResponse;
+          response = handshakeResult;
           if (response == null) {
             // From now on, processIncoming() ignores responses to earlier inits.
             handshakePending = true;
             handshakeIndex = next.localIndex;
+            handshakeInit = next;
             handshakeCookieReply = null;
           }
         }
         if (response != null) {
-          completeHandshake(state, response);
+          completeHandshake(response);
           return;
         }
         state = next;
@@ -495,12 +508,20 @@ final class SnapTunnel {
                 attemptDeadlineNanos);
         response = awaitHandshakeResponse(state, retransmitAtNanos);
         if (response != null) {
-          completeHandshake(state, response);
+          completeHandshake(response);
           return;
         }
         if (System.nanoTime() - attemptDeadlineNanos >= 0) {
+          int unauthenticated;
+          synchronized (stateLock) {
+            unauthenticated = unauthenticatedResponses;
+          }
+          String hint =
+              unauthenticated == 0
+                  ? ""
+                  : " (" + unauthenticated + " responses failed authentication: wrong key or PSK?)";
           throw new SnapHandshakeException(
-              "timed out waiting for SNAP handshake response after " + attempt + " attempts",
+              "timed out waiting for SNAP handshake response after " + attempt + " attempts" + hint,
               false,
               lastSendError);
         }
@@ -509,7 +530,8 @@ final class SnapTunnel {
     } finally {
       synchronized (stateLock) {
         handshakePending = false;
-        handshakeResponse = null;
+        handshakeInit = null;
+        handshakeResult = null;
         handshakeCookieReply = null;
       }
     }
@@ -532,19 +554,53 @@ final class SnapTunnel {
     }
   }
 
-  private void completeHandshake(
-      NoiseHandshake.Initiation init, WireGuardPacket.HandshakeResponse response)
-      throws SnapHandshakeException {
-    NoiseHandshake.Keys keys;
-    try {
-      keys = NoiseHandshake.complete(init, response, identity.staticPrivate);
-    } catch (InvalidCipherTextException e) {
-      // The response could not be authenticated, e.g. wrong server key or PSK.
-      throw new SnapHandshakeException("failed to establish SNAP tunnel", true, e);
-    } catch (IllegalArgumentException e) {
-      // Authenticated, but not a valid address: retrying is not expected to help.
-      throw new SnapHandshakeException("invalid assigned SNAP address", true, e);
+  /** A handshake response that has been authenticated against the init it answers. */
+  private static final class AuthenticatedResponse {
+    final NoiseHandshake.Initiation init;
+    final WireGuardPacket.HandshakeResponse response;
+    // null if the assigned address is invalid, see invalidAddress.
+    final NoiseHandshake.Keys keys;
+    final IllegalArgumentException invalidAddress;
+
+    AuthenticatedResponse(
+        NoiseHandshake.Initiation init,
+        WireGuardPacket.HandshakeResponse response,
+        NoiseHandshake.Keys keys,
+        IllegalArgumentException invalidAddress) {
+      this.init = init;
+      this.response = response;
+      this.keys = keys;
+      this.invalidAddress = invalidAddress;
     }
+  }
+
+  /**
+   * @return the authenticated response, or {@code null} if it could not be authenticated, e.g. a
+   *     forged response or a wrong server key or PSK. Like WireGuard, such responses are dropped:
+   *     the handshake keeps waiting and eventually times out.
+   */
+  private AuthenticatedResponse authenticate(
+      NoiseHandshake.Initiation init, WireGuardPacket.HandshakeResponse response) {
+    try {
+      NoiseHandshake.Keys keys = NoiseHandshake.complete(init, response, identity.staticPrivate);
+      return new AuthenticatedResponse(init, response, keys, null);
+    } catch (InvalidCipherTextException e) {
+      return null;
+    } catch (IllegalArgumentException e) {
+      // Authenticated, but not a valid address.
+      return new AuthenticatedResponse(init, response, null, e);
+    }
+  }
+
+  private void completeHandshake(AuthenticatedResponse authenticated)
+      throws SnapHandshakeException {
+    if (authenticated.invalidAddress != null) {
+      // Retrying is not expected to help.
+      throw new SnapHandshakeException(
+          "invalid assigned SNAP address", true, authenticated.invalidAddress);
+    }
+    NoiseHandshake.Initiation init = authenticated.init;
+    NoiseHandshake.Keys keys = authenticated.keys;
     InetSocketAddress localTunnelAddress = keys.assignedAddress;
     SnapSession established = sessions.current;
     if (established != null && !established.localTunnelAddress.equals(localTunnelAddress)) {
@@ -562,7 +618,8 @@ final class SnapTunnel {
           null);
     }
     SnapSession next =
-        new SnapSession(init.localIndex, response.senderIndex, keys, nanoClock.getAsLong());
+        new SnapSession(
+            init.localIndex, authenticated.response.senderIndex, keys, nanoClock.getAsLong());
     // Keep the replaced session for decrypting packets that are still in flight.
     sessions = new Sessions(next, sessions.current);
     log.info("SNAP tunnel established, assigned address: {}", localTunnelAddress);
@@ -604,14 +661,14 @@ final class SnapTunnel {
    * @param deadlineNanos deadline in terms of {@link System#nanoTime()}
    * @return the response or {@code null} if none arrived before the deadline.
    */
-  private WireGuardPacket.HandshakeResponse awaitHandshakeResponse(
+  private AuthenticatedResponse awaitHandshakeResponse(
       NoiseHandshake.Initiation init, long deadlineNanos) throws IOException {
     boolean resentWithCookie = false;
     while (true) {
       WireGuardPacket.CookieReply cookieReply;
       synchronized (stateLock) {
-        if (handshakeResponse != null) {
-          return handshakeResponse;
+        if (handshakeResult != null) {
+          return handshakeResult;
         }
         cookieReply = handshakeCookieReply;
         handshakeCookieReply = null;
@@ -695,16 +752,33 @@ final class SnapTunnel {
     int type = WireGuardPacket.packetType(wg);
     if (type == WireGuardPacket.TYPE_HANDSHAKE_RESPONSE) {
       WireGuardPacket.HandshakeResponse response = WireGuardPacket.parseHandshakeResponse(wg);
+      NoiseHandshake.Initiation init;
       synchronized (stateLock) {
-        if (response != null
-            && handshakePending
-            && handshakeResponse == null
-            && response.receiverIndex == handshakeIndex) {
-          handshakeResponse = response;
-        } else {
+        if (response == null
+            || !handshakePending
+            || handshakeResult != null
+            || response.receiverIndex != handshakeIndex) {
           log.debug("SNAP receive: ignoring unexpected handshake response");
           return null;
         }
+        init = handshakeInit;
+      }
+      // Outside the lock: this is two X25519 operations.
+      AuthenticatedResponse authenticated = authenticate(init, response);
+      if (authenticated == null) {
+        log.debug("SNAP receive: ignoring handshake response that failed authentication");
+        synchronized (stateLock) {
+          unauthenticatedResponses++;
+        }
+        return null;
+      }
+      synchronized (stateLock) {
+        // The handshake may have moved on to a new init (or ended) meanwhile.
+        if (!handshakePending || handshakeResult != null || handshakeInit != init) {
+          log.debug("SNAP receive: ignoring outdated handshake response");
+          return null;
+        }
+        handshakeResult = authenticated;
       }
       handshakeSelector.wakeup();
       return null;
@@ -991,8 +1065,8 @@ final class SnapTunnel {
     }
   }
 
-  // Like the Rust client (ana-gotatun's Handshake::inc_index() with index 0): the upper 24 bits
-  // stay fixed, the low 8 bits count up cyclically.
+  // Like the Rust client (ana-gotatun's Handshake::inc_index()): the upper 24 bits stay fixed (here
+  // random, see the constructor), the low 8 bits count up cyclically.
   private int incrementLocalIndex() {
     int index = nextIndex;
     int idx8 = index & 0xff;

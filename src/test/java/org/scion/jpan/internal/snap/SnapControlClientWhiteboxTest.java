@@ -18,6 +18,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import com.google.protobuf.ByteString;
 import java.io.File;
+import java.io.IOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.util.Arrays;
@@ -33,6 +35,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.scion.jpan.ScionRuntimeException;
+import org.scion.jpan.internal.util.HttpEndpoint;
 import org.scion.jpan.proto.snap.ControlService;
 import org.scion.jpan.testutil.TestUtil;
 
@@ -267,6 +270,56 @@ class SnapControlClientWhiteboxTest {
   }
 
   // -------------------------------------------------------------------------
+  // Insecure (http) endpoints
+  // -------------------------------------------------------------------------
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "https://192.0.2.1:443",
+        "https://example.com",
+        "example.com:443", // no scheme: https is assumed
+        "http://localhost:8080",
+        "http://LOCALHOST:8080",
+        "http://127.0.0.1:8080",
+        "http://127.1.2.3:8080",
+        "http://[::1]:8080"
+      })
+  void isSecureEndpoint_httpsOrLoopback_true(String endpoint) {
+    assertTrue(
+        SnapControlClient.isSecureEndpoint(HttpEndpoint.normalizeBaseUrl(endpoint, "https")));
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "http://192.0.2.1:8080",
+        "http://example.com",
+        "http://localhost.example.com",
+        "http://127.0.0.1.example.com",
+        "http://[2001:db8::1]:8080",
+        "http://0.0.0.0:8080"
+      })
+  void isSecureEndpoint_httpNotLoopback_false(String endpoint) {
+    assertFalse(SnapControlClient.isSecureEndpoint(endpoint));
+  }
+
+  @Test
+  void post_httpNonLoopback_isRefused() {
+    // A TEST-NET-1 address: nothing listens there. The request is refused before connecting, so the
+    // token is never sent in cleartext.
+    SnapControlClient client =
+        new SnapControlClient("http://192.0.2.1:8080", SnapTokenSource.ofStatic("s3cr3t"));
+
+    assertNull(client.getDataPlane());
+    ScionRuntimeException e =
+        assertThrows(
+            ScionRuntimeException.class, () -> client.registerSnapTunIdentity(new byte[32]));
+    assertInstanceOf(IOException.class, e.getCause());
+    assertTrue(e.getCause().getMessage().contains("insecure"), e.getCause().getMessage());
+  }
+
+  // -------------------------------------------------------------------------
   // Helpers
   // -------------------------------------------------------------------------
 
@@ -274,8 +327,10 @@ class SnapControlClientWhiteboxTest {
   private String startServer(MockResponse response) throws Exception {
     server = new MockWebServer();
     server.enqueue(response);
-    server.start();
-    return "http://" + server.getHostName() + ":" + server.getPort();
+    // An IP literal: http is only accepted for loopback addresses, and getHostName() may return a
+    // name other than "localhost".
+    server.start(InetAddress.getByName("127.0.0.1"), 0);
+    return "http://127.0.0.1:" + server.getPort();
   }
 
   private static MockResponse protoResponse(byte[] body) {

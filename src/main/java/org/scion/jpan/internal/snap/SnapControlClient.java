@@ -16,8 +16,11 @@ package org.scion.jpan.internal.snap;
 
 import com.google.protobuf.ByteString;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.UnknownHostException;
 import java.util.List;
+import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.internal.bootstrap.LocalAS;
@@ -40,6 +43,8 @@ public final class SnapControlClient {
   private final OkHttpClient httpClient;
   private final String baseUrl;
   private final SnapTokenSource tokenSource;
+  // Whether requests may be sent to baseUrl: only over https, or over http to a loopback address.
+  private final boolean secureEndpoint;
 
   public static SnapControlClient create(LocalAS localAS) {
     String explicit = Config.getSnapControlPlaneAddress();
@@ -64,6 +69,10 @@ public final class SnapControlClient {
   SnapControlClient(String endpoint, SnapTokenSource tokenSource) {
     this.tokenSource = tokenSource != null ? tokenSource : SnapTokenSource.ofStatic(null);
     this.baseUrl = HttpEndpoint.normalizeBaseUrl(endpoint, "https");
+    this.secureEndpoint = isSecureEndpoint(baseUrl);
+    if (!secureEndpoint) {
+      LOG.warn("Insecure (non-https) SNAP control service will not be used: {}", baseUrl);
+    }
     // Like the Rust client, the host (name or IP address) must match the server certificate.
     this.httpClient = ProtoHttp.newClient();
   }
@@ -133,7 +142,40 @@ public final class SnapControlClient {
   }
 
   private byte[] post(String path, byte[] requestBytes) throws IOException {
+    if (!secureEndpoint) {
+      // The request carries the SNAP token, and the response the data plane's key: neither may go
+      // over plain http. The address may come from an unauthenticated (http) endhost API response.
+      throw new IOException(
+          "refusing to use insecure (non-https) SNAP control service: " + baseUrl);
+    }
     return ProtoHttp.post(httpClient, baseUrl + path, requestBytes, tokenSource.getToken());
+  }
+
+  /**
+   * @return true if the URL uses https, or http to a loopback address ("localhost" or a loopback IP
+   *     literal). Host names are not resolved.
+   */
+  static boolean isSecureEndpoint(String baseUrl) {
+    HttpUrl url = HttpUrl.parse(baseUrl);
+    if (url == null) {
+      return false;
+    }
+    if (url.isHttps()) {
+      return true;
+    }
+    String host = url.host();
+    if ("localhost".equalsIgnoreCase(host)) {
+      return true;
+    }
+    // Only IP literals: for anything else, getByName() would do a DNS lookup.
+    if (!host.contains(":") && !host.matches("[0-9.]+")) {
+      return false;
+    }
+    try {
+      return InetAddress.getByName(host).isLoopbackAddress();
+    } catch (UnknownHostException e) {
+      return false;
+    }
   }
 
   static InetSocketAddress parseAddress(String hostPort) {

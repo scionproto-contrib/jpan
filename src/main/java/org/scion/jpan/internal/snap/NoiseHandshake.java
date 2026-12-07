@@ -231,9 +231,16 @@ final class NoiseHandshake {
   }
 
   private static byte[] diffieHellman(
-      X25519PrivateKeyParameters privateKey, X25519PublicKeyParameters publicKey) {
+      X25519PrivateKeyParameters privateKey, X25519PublicKeyParameters publicKey)
+      throws InvalidCipherTextException {
     byte[] secret = new byte[32];
-    privateKey.generateSecret(publicKey, secret, 0);
+    try {
+      privateKey.generateSecret(publicKey, secret, 0);
+    } catch (IllegalStateException e) {
+      // BouncyCastle rejects a low-order public key (all-zero shared secret). Report it like any
+      // other key that does not authenticate.
+      throw new InvalidCipherTextException("X25519 agreement failed: " + e.getMessage());
+    }
     return secret;
   }
 

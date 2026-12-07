@@ -24,7 +24,8 @@ implements the WireGuard-like protocol:
 
 - **Handshake:** Noise IK with the data plane's static key, the shared client identity and its PSK.
   An init is retransmitted after 5 s, and a handshake gives up after 90 s. Under load the data
-  plane answers with a cookie reply, which is used for the next init.
+  plane answers with a cookie reply, which is used for the next init. A response that cannot be
+  authenticated (e.g. forged) is ignored and the handshake keeps waiting, like in WireGuard.
 - **Rekey:** after 120 s the session is renewed in the background while the current session is
   still used. Only a session older than 180 s blocks sending and receiving until a new handshake
   has completed. If renewals keep failing for 10 minutes, the tunnel is closed.
