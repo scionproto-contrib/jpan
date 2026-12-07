@@ -21,6 +21,7 @@ import java.nio.channels.DatagramChannel;
 import java.nio.channels.SelectionKey;
 import java.nio.channels.Selector;
 import java.util.Iterator;
+import java.util.concurrent.TimeUnit;
 import org.scion.jpan.*;
 import org.scion.jpan.internal.header.HeaderConstants;
 import org.scion.jpan.internal.header.ScionHeaderParser;
@@ -52,8 +53,7 @@ public class SelectingDatagramChannel extends ScionDatagramChannel {
 
     // selector
     this.selector = super.channel().provider().openSelector();
-    super.channel().configureBlocking(false);
-    super.channel().register(selector, SelectionKey.OP_READ);
+    registerReadSelector(selector);
   }
 
   public void setTimeOut(int timeoutMilliseconds) {
@@ -66,42 +66,68 @@ public class SelectingDatagramChannel extends ScionDatagramChannel {
 
   private ResponsePath receiveFromTimeoutChannel(
       ByteBuffer buffer, HeaderConstants.HdrTypes expectedHdrType) throws IOException {
+    // timeoutMs == 0 means no timeout, like Selector.select(0).
+    long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
     while (true) {
       buffer.clear();
-      if (selector.select(timeoutMs) == 0) {
-        return null;
-      }
-
-      Iterator<SelectionKey> iter = selector.selectedKeys().iterator();
-      if (iter.hasNext()) {
-        SelectionKey key = iter.next();
-        iter.remove();
-        if (key.isReadable()) {
-          // Goes through the SNAP-aware wrapper (decrypts if this channel routes through a SNAP
-          // tunnel) rather than reading key.channel() directly, which would otherwise deliver raw,
-          // still-encrypted SNAP wire bytes instead of the plaintext SCION packet.
-          InetSocketAddress srcAddress = receiveUnderlay(buffer);
-          buffer.flip();
-          if (validate(buffer)) {
-            HeaderConstants.HdrTypes hdrType = ScionHeaderParser.extractNextHeader(buffer);
-            // From here on we use linear reading using the buffer's position() mechanism
-            buffer.position(ScionHeaderParser.extractHeaderLength(buffer));
-            // Check for extension headers.
-            // This should be mostly unnecessary, however we sometimes saw SCMP error headers
-            // wrapped
-            // in extensions headers.
-            hdrType = receiveExtensionHeader(buffer, hdrType);
-
-            InetSocketAddress firstHopAddress = getFirstHopAddress(buffer, srcAddress);
-            ResponsePath path = ScionHeaderParser.extractResponsePath(buffer, firstHopAddress);
-            if (hdrType == expectedHdrType) {
-              return path;
-            }
-            receiveScmp(buffer, path);
+      // Packets that the underlay has already read (SNAP: during a handshake) are not reported by
+      // the selector, so check for them first.
+      if (!hasPendingUnderlayPackets()) {
+        long waitMs = 0;
+        if (timeoutMs > 0) {
+          waitMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+          if (waitMs <= 0) {
+            return null;
           }
         }
+        if (!selector.isOpen()) {
+          return null; // closed
+        }
+        selector.select(waitMs);
+        if (!removeReadableKey() && !hasPendingUnderlayPackets()) {
+          // Timeout, or woken without a packet: check the deadline.
+          continue;
+        }
+      }
+      // Goes through the SNAP-aware wrapper (decrypts if this channel routes through a SNAP
+      // tunnel) rather than reading the channel directly, which would otherwise deliver raw,
+      // still-encrypted SNAP wire bytes instead of the plaintext SCION packet. Non-blocking:
+      // null if the datagram was not a data packet (e.g. a SNAP keepalive).
+      InetSocketAddress srcAddress = receiveUnderlay(buffer);
+      if (srcAddress == null) {
+        continue;
+      }
+      buffer.flip();
+      if (validate(buffer)) {
+        HeaderConstants.HdrTypes hdrType = ScionHeaderParser.extractNextHeader(buffer);
+        // From here on we use linear reading using the buffer's position() mechanism
+        buffer.position(ScionHeaderParser.extractHeaderLength(buffer));
+        // Check for extension headers.
+        // This should be mostly unnecessary, however we sometimes saw SCMP error headers
+        // wrapped
+        // in extensions headers.
+        hdrType = receiveExtensionHeader(buffer, hdrType);
+
+        InetSocketAddress firstHopAddress = getFirstHopAddress(buffer, srcAddress);
+        ResponsePath path = ScionHeaderParser.extractResponsePath(buffer, firstHopAddress);
+        if (hdrType == expectedHdrType) {
+          return path;
+        }
+        receiveScmp(buffer, path);
       }
     }
+  }
+
+  /** Clears the selected keys; returns whether one of them was readable. */
+  private boolean removeReadableKey() {
+    boolean readable = false;
+    Iterator<SelectionKey> iter = selector.selectedKeys().iterator();
+    while (iter.hasNext()) {
+      SelectionKey key = iter.next();
+      iter.remove();
+      readable |= key.isValid() && key.isReadable();
+    }
+    return readable;
   }
 
   @Override
@@ -123,6 +149,7 @@ public class SelectingDatagramChannel extends ScionDatagramChannel {
 
   @Override
   public void close() throws IOException {
+    unregisterReadSelector(selector);
     selector.close();
     super.close();
   }

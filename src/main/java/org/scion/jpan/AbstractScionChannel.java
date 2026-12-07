@@ -22,6 +22,8 @@ import java.nio.channels.AlreadyConnectedException;
 import java.nio.channels.ClosedChannelException;
 import java.nio.channels.DatagramChannel;
 import java.nio.channels.NotYetConnectedException;
+import java.nio.channels.SelectionKey;
+import java.nio.channels.Selector;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import org.scion.jpan.internal.*;
@@ -602,6 +604,30 @@ abstract class AbstractScionChannel<C extends AbstractScionChannel<?>> implement
 
   protected InetSocketAddress receiveUnderlay(ByteBuffer buffer) throws IOException {
     return underlay.receive(buffer);
+  }
+
+  /**
+   * Makes this channel non-blocking and registers {@code selector} for reading. The selector does
+   * not report packets that the underlay has already read (a SNAP tunnel does that during a
+   * handshake): check {@link #hasPendingUnderlayPackets()} before waiting. The selector is woken
+   * when such a packet arrives. Call {@link #unregisterReadSelector} before closing the selector.
+   */
+  protected void registerReadSelector(Selector selector) throws IOException {
+    configureBlocking(false);
+    underlay.channel().register(selector, SelectionKey.OP_READ);
+    underlay.addWakeupSelector(selector);
+  }
+
+  protected void unregisterReadSelector(Selector selector) {
+    underlay.removeWakeupSelector(selector);
+  }
+
+  /**
+   * @return whether {@link #receiveUnderlay} has packets that a selector does not report, see
+   *     {@link #registerReadSelector}.
+   */
+  protected boolean hasPendingUnderlayPackets() {
+    return underlay.hasPendingPackets();
   }
 
   /**

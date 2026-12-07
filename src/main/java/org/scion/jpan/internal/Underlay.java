@@ -19,6 +19,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.channels.DatagramChannel;
+import java.nio.channels.Selector;
 import org.scion.jpan.Path;
 
 /**
@@ -33,6 +34,23 @@ public interface Underlay {
    *     read from or write to it directly, use {@link #receive} and {@link #send}.
    */
   DatagramChannel channel();
+
+  /**
+   * Whether {@link #receive} has packets that it already read from {@link #channel()}. A selector
+   * on the channel does not report them. A user of such a selector should therefore check this
+   * before waiting, and register the selector with {@link #addWakeupSelector}.
+   */
+  default boolean hasPendingPackets() {
+    return false;
+  }
+
+  /**
+   * @param selector a selector that waits on {@link #channel()}; it is woken whenever a packet
+   *     becomes pending, see {@link #hasPendingPackets()}.
+   */
+  default void addWakeupSelector(Selector selector) {}
+
+  default void removeWakeupSelector(Selector selector) {}
 
   void configureBlocking(boolean block) throws IOException;
 

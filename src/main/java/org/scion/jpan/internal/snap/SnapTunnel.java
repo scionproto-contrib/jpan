@@ -27,6 +27,8 @@ import java.nio.channels.SelectionKey;
 import java.nio.channels.Selector;
 import java.security.SecureRandom;
 import java.util.ArrayDeque;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
@@ -172,7 +174,11 @@ final class SnapTunnel {
   // Emulated blocking mode for receivePacket() -- see configureBlocking(). The real channel
   // always stays non-blocking at the OS/NIO level; this only controls whether
   // receivePacket() waits (via the selector) instead of returning null immediately.
-  private volatile boolean blocking;
+  // Blocking by default, like a DatagramChannel.
+  private volatile boolean blocking = true;
+  // External selectors that wait on channel(); woken when a packet is queued, see
+  // addWakeupSelector().
+  private final List<Selector> wakeupSelectors = new CopyOnWriteArrayList<>();
 
   /**
    * @param dataPlaneAddress the address of the SNAP data plane
@@ -217,6 +223,8 @@ final class SnapTunnel {
    */
   void configureBlocking(boolean block) {
     this.blocking = block;
+    // A receivePacket() that is already blocked re-checks the mode.
+    selector.wakeup();
   }
 
   boolean isBlocking() {
@@ -243,12 +251,35 @@ final class SnapTunnel {
 
   /**
    * Returns the real, OS-backed channel carrying encrypted SNAP traffic, for registration with an
-   * external {@link Selector} instead of polling via {@link #awaitReadable}. Never read/write it
-   * directly -- use {@link #sendPacket}/{@link #receivePacket}, which handle encryption; this is
-   * only a readiness signal.
+   * external {@link Selector}. Never read/write it directly -- use {@link #sendPacket}/{@link
+   * #receivePacket}, which handle encryption; this is only a readiness signal. It is not a complete
+   * one: packets that a handshake read from the channel are queued, see {@link
+   * #hasPendingPackets()} and {@link #addWakeupSelector(Selector)}.
    */
   DatagramChannel channel() {
     return channel;
+  }
+
+  /**
+   * @return whether {@link #receivePacket} has queued packets. They were already read from {@link
+   *     #channel()}, so a selector on the channel does not report them.
+   */
+  boolean hasPendingPackets() {
+    synchronized (stateLock) {
+      return !receivedQueue.isEmpty();
+    }
+  }
+
+  /**
+   * @param selector a selector that waits on {@link #channel()}; it is woken whenever a packet is
+   *     queued, see {@link #hasPendingPackets()}.
+   */
+  void addWakeupSelector(Selector selector) {
+    wakeupSelectors.add(selector);
+  }
+
+  void removeWakeupSelector(Selector selector) {
+    wakeupSelectors.remove(selector);
   }
 
   /**
@@ -808,8 +839,12 @@ final class SnapTunnel {
       }
       receivedQueue.add(scion);
     }
-    // Wake a receivePacket() that may be blocked in select() while this packet was consumed here.
+    // Wake a receivePacket() (or an external selector) that may be blocked in select() while this
+    // packet was consumed here.
     selector.wakeup();
+    for (Selector s : wakeupSelectors) {
+      s.wakeup();
+    }
   }
 
   private byte[] pollReceived() {

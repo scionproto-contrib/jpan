@@ -312,6 +312,11 @@ TODO Snap
     good. A response with a low-order key no longer throws an unchecked exception.
   - Local session indices are random instead of 1, 2, 3, ...
   [#345](https://github.com/scionproto-contrib/jpan/pull/345)
+- SNAP: a new SNAP channel is blocking, like a `DatagramChannel` and a plain UDP channel. Before,
+  `receive()` on a new SNAP channel returned `null` at once. Packets that a re-handshake reads
+  from the socket are no longer stuck until the next datagram arrives in `ScionDatagramSocket`
+  and `ScmpSenderAsync`, whose selectors did not see them.
+  [#346](https://github.com/scionproto-contrib/jpan/pull/346)
 
 ## [0.8.2] - 2026-11-17
 

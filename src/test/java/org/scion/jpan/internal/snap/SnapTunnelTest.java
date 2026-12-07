@@ -24,6 +24,7 @@ import java.nio.ByteBuffer;
 import java.nio.channels.ClosedByInterruptException;
 import java.nio.channels.ClosedChannelException;
 import java.nio.channels.DatagramChannel;
+import java.nio.channels.Selector;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -90,10 +91,14 @@ class SnapTunnelTest {
     return clockedTunnel().rekeyTimeout(50).rekeyAttemptTime(300).rehandshakeBudget(60_000);
   }
 
-  /** Builds the tunnel; it is closed after the test. */
+  /**
+   * Builds a non-blocking tunnel (tests that need blocking mode set it explicitly); it is closed
+   * after the test.
+   */
   private SnapTunnel build(SnapTunnel.Builder builder) {
     SnapTunnel tunnel = builder.build();
     tunnels.add(tunnel);
+    tunnel.configureBlocking(false);
     return tunnel;
   }
 
@@ -126,11 +131,18 @@ class SnapTunnelTest {
     return payload;
   }
 
-  /** Waits for a packet and receives it (non-blocking tunnel). */
+  /**
+   * Waits for a packet and receives it (non-blocking tunnel). awaitReadable() may return early
+   * (e.g. after a wakeup), so this retries until the deadline.
+   */
   private static byte[] receive(SnapTunnel tunnel) throws IOException {
-    tunnel.awaitReadable(2000);
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
     ByteBuffer buffer = ByteBuffer.allocate(1024);
-    assertNotNull(tunnel.receivePacket(buffer), "expected a packet");
+    while (tunnel.receivePacket(buffer) == null) {
+      long remainingMillis = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+      assertTrue(remainingMillis > 0, "expected a packet");
+      tunnel.awaitReadable(remainingMillis);
+    }
     return payload(buffer);
   }
 
@@ -221,6 +233,65 @@ class SnapTunnelTest {
   @Test
   void receivePacket_decryptsDataPacket() throws IOException {
     assertEchoRoundTrip(newTunnel(), new byte[] {1, 2, 3});
+  }
+
+  @Test
+  void newTunnel_isBlocking() {
+    // Like a DatagramChannel.
+    SnapTunnel tunnel = tunnel().build();
+    tunnels.add(tunnel);
+    assertTrue(tunnel.isBlocking());
+  }
+
+  @Test
+  void configureBlocking_false_unblocksBlockedReceive() throws Exception {
+    SnapTunnel tunnel = newTunnel();
+    tunnel.ensureConnected();
+    tunnel.configureBlocking(true);
+    Future<InetSocketAddress> receive = receiveInBackground(tunnel, ByteBuffer.allocate(100));
+    assertFalse(receive.isDone());
+
+    tunnel.configureBlocking(false);
+
+    assertNull(receive.get(2, TimeUnit.SECONDS));
+  }
+
+  @Test
+  void rehandshake_dataQueuedByHandshake_wakesExternalSelector() throws Exception {
+    // An external selector (e.g. ScmpSenderAsync's) waits on the tunnel's channel. If the handshake
+    // reads a data packet from the channel, the selector does not see it: it must be woken and see
+    // it via hasPendingPackets(). The selector here is not registered with the channel, so only the
+    // tunnel's wakeup can end its select().
+    SnapTunnel tunnel = build(clockedTunnel());
+    tunnel.ensureConnected();
+    try (Selector external = Selector.open()) {
+      tunnel.addWakeupSelector(external);
+      CountDownLatch selecting = new CountDownLatch(1);
+      Future<Long> selectMillis =
+          pool.submit(
+              () -> {
+                selecting.countDown();
+                long start = System.nanoTime();
+                external.select(5000);
+                return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+              });
+      assertTrue(selecting.await(1, TimeUnit.SECONDS));
+
+      // A data packet of the current session is waiting on the socket when the re-handshake
+      // starts; the handshake reads and queues it.
+      byte[] payload = {5, 6, 7};
+      mockSnapService.sendToClient(mockSnapService.encryptForClient(payload));
+      tunnel.awaitReadable(2000);
+      expireSession();
+      tunnel.ensureConnected();
+
+      long millis = selectMillis.get(6, TimeUnit.SECONDS);
+      assertTrue(millis < 3000, "selector was not woken, waited " + millis + " ms");
+      assertTrue(tunnel.hasPendingPackets());
+      assertArrayEquals(payload, receive(tunnel));
+      assertFalse(tunnel.hasPendingPackets());
+      tunnel.removeWakeupSelector(external);
+    }
   }
 
   @Test
@@ -360,11 +431,14 @@ class SnapTunnelTest {
   void decrypt_aeadFailure_returnsNull() throws Exception {
     SnapTunnel tunnel = newTunnel();
     tunnel.sendPacket(new byte[] {1, 2, 3});
-    tunnel.awaitReadable(2000);
 
     // Take the valid reply off the wire and corrupt only the ciphertext.
     ByteBuffer raw = ByteBuffer.allocate(4096);
-    assertNotNull(tunnel.channel().receive(raw));
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+    while (tunnel.channel().receive(raw) == null) {
+      assertTrue(System.nanoTime() < deadline, "expected a reply");
+      tunnel.awaitReadable(100);
+    }
     byte[] tampered = payload(raw);
     tampered[tampered.length - 1] ^= 0xFF;
 
