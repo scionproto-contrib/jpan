@@ -41,6 +41,30 @@ class AAClientTest {
   }
 
   @Test
+  void fetch_plainHttp_isRefused() {
+    // Before, the API key was sent in cleartext.
+    Exception e =
+        assertThrows(
+            ScionRuntimeException.class,
+            () -> AAClient.fetch(MockSnapApiTokenService.API_KEY, "http://auth.example.net"));
+    assertTrue(e.getMessage().contains("https"), e.getMessage());
+  }
+
+  @Test
+  void fetch_redirect_isNotFollowed() throws IOException {
+    try (MockWebServer server = new MockWebServer();
+        MockWebServer target = new MockWebServer()) {
+      server.enqueue(
+          new MockResponse().setResponseCode(307).addHeader("Location", target.url("/x")));
+      // Before, OkHttp re-sent the request (with the API key) to the new location.
+      assertThrows(
+          ScionRuntimeException.class,
+          () -> AAClient.fetch(MockSnapApiTokenService.API_KEY, server.url("/").toString()));
+      assertEquals(0, target.getRequestCount());
+    }
+  }
+
+  @Test
   void fetch_slowServer_timesOut() throws IOException {
     System.setProperty(Constants.PROPERTY_CONTROL_PLANE_TIMEOUT_MS, "200");
     try (MockSnapApiTokenService aaService = MockSnapApiTokenService.start()) {

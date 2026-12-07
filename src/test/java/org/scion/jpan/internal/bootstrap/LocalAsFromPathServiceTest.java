@@ -65,6 +65,26 @@ class LocalAsFromPathServiceTest {
   }
 
   @Test
+  void create_autoMode_withoutSnap_usesUdpIsdAs() throws IOException {
+    // "auto" mode: if the SNAP data plane turns out to be unavailable, the channels use UDP, so
+    // the ISD-AS of the SNAP entry would be wrong.
+    Underlays.ListUnderlaysResponse response =
+        Underlays.ListUnderlaysResponse.newBuilder()
+            .setUdp(udpUnderlayWithOneRouter())
+            .setSnap(snapUnderlayWithOneNode())
+            .build();
+    mock = MockEndhostApi.start(response);
+    System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "auto");
+
+    LocalAS localAS = LocalAsFromPathService.create(mock.getUrl(), null, TrcStore.createEmpty());
+
+    assertEquals(Collections.singletonList(SNAP_ISD_AS), localAS.getIsdAses());
+    LocalAS udpAS = localAS.withoutSnap();
+    assertEquals(Collections.singletonList(UDP_ISD_AS), udpAS.getIsdAses());
+    assertTrue(udpAS.getSnapControlAddresses().isEmpty());
+  }
+
+  @Test
   void create_snapPreferred_noUsableSnapEntry_fallsBackToUdpIsdAs() throws IOException {
     // Matches the real-world observation: the "snap" field is present but its list is empty (no
     // usable SNAP entry). With native UDP routers present, JPAN falls back to them rather than

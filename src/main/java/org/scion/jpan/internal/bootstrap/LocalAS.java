@@ -29,6 +29,9 @@ public class LocalAS {
   private final List<String> snapControlAddresses;
   private final Map<Integer, BorderRouter> interfaceIDs;
   private final List<Long> localIsdAs;
+  // The ISD-AS of the UDP border routers, if localIsdAs was taken from a SNAP entry; see
+  // withoutSnap().
+  private final List<Long> udpIsdAs;
   private final boolean isCoreAs;
   private final int localMtu;
   private final DispatcherPortRange portRange;
@@ -49,7 +52,38 @@ public class LocalAS {
       List<String> snapControlAddresses,
       SnapTokenSource snapTokenSource,
       TrcStore trcStore) {
+    this(
+        localIsdAs,
+        isCoreAs,
+        localMtu,
+        portRange,
+        controlServices,
+        discoveryServices,
+        borderRouters,
+        snapControlAddresses,
+        snapTokenSource,
+        trcStore,
+        localIsdAs);
+  }
+
+  /**
+   * @param udpIsdAs the ISD-AS of the UDP border routers, if it differs from {@code localIsdAs}
+   *     (taken from a SNAP entry)
+   */
+  protected LocalAS(
+      List<Long> localIsdAs,
+      boolean isCoreAs,
+      int localMtu,
+      DispatcherPortRange portRange,
+      List<ServiceNode> controlServices,
+      List<ServiceNode> discoveryServices,
+      List<BorderRouter> borderRouters,
+      List<String> snapControlAddresses,
+      SnapTokenSource snapTokenSource,
+      TrcStore trcStore,
+      List<Long> udpIsdAs) {
     this.localIsdAs = Collections.unmodifiableList(localIsdAs);
+    this.udpIsdAs = udpIsdAs;
     this.isCoreAs = isCoreAs;
     this.localMtu = localMtu;
     this.portRange = portRange;
@@ -61,6 +95,28 @@ public class LocalAS {
     this.snapTokenSource =
         snapTokenSource != null ? snapTokenSource : SnapTokenSource.ofStatic(null);
     this.trcStore = trcStore;
+  }
+
+  /**
+   * @return this AS for the UDP underlay, used if the SNAP data plane is not available: with the
+   *     ISD-AS of the UDP border routers (the SNAP AS may differ) and without SNAP control nodes.
+   */
+  public LocalAS withoutSnap() {
+    if (udpIsdAs.isEmpty() || (udpIsdAs.equals(localIsdAs) && snapControlAddresses.isEmpty())) {
+      return this;
+    }
+    return new LocalAS(
+        udpIsdAs,
+        isCoreAs,
+        localMtu,
+        portRange,
+        controlServices,
+        discoveryServices,
+        borderRouters,
+        Collections.emptyList(),
+        snapTokenSource,
+        trcStore,
+        udpIsdAs);
   }
 
   private static Map<Integer, LocalAS.BorderRouter> initInterfaceIDs(

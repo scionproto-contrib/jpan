@@ -16,11 +16,8 @@ package org.scion.jpan.internal.snap;
 
 import com.google.protobuf.ByteString;
 import java.io.IOException;
-import java.net.InetAddress;
 import java.net.InetSocketAddress;
-import java.net.UnknownHostException;
 import java.util.List;
-import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.internal.bootstrap.LocalAS;
@@ -69,7 +66,7 @@ public final class SnapControlClient {
   SnapControlClient(String endpoint, SnapTokenSource tokenSource) {
     this.tokenSource = tokenSource != null ? tokenSource : SnapTokenSource.ofStatic(null);
     this.baseUrl = HttpEndpoint.normalizeBaseUrl(endpoint, "https");
-    this.secureEndpoint = isSecureEndpoint(baseUrl);
+    this.secureEndpoint = HttpEndpoint.isSecure(baseUrl);
     if (!secureEndpoint) {
       LOG.warn("Insecure (non-https) SNAP control service will not be used: {}", baseUrl);
     }
@@ -92,8 +89,11 @@ public final class SnapControlClient {
               .mergeFrom(responseBytes)
               .build();
       InetSocketAddress dpAddress = parseAddress(parsed.getAddress());
-      String snapTunControl =
-          parsed.hasSnapTunControlAddress() ? parsed.getSnapTunControlAddress() : null;
+      String snapTunControl = parsed.getSnapTunControlAddress();
+      if (snapTunControl.isEmpty()) {
+        // Like scion-sdk: without it, the client identity cannot be registered.
+        throw new IOException("no snap-tun control address (the SNAP needs to be updated)");
+      }
       if (!parsed.hasSnapStaticX25519()) {
         // Without it, no tunnel can be established.
         throw new IOException("no server static x25519 key");
@@ -150,33 +150,6 @@ public final class SnapControlClient {
           "refusing to use insecure (non-https) SNAP control service: " + baseUrl);
     }
     return ProtoHttp.post(httpClient, baseUrl + path, requestBytes, tokenSource.getToken());
-  }
-
-  /**
-   * @return true if the URL uses https, or http to a loopback address ("localhost" or a loopback IP
-   *     literal). Host names are not resolved.
-   */
-  static boolean isSecureEndpoint(String baseUrl) {
-    HttpUrl url = HttpUrl.parse(baseUrl);
-    if (url == null) {
-      return false;
-    }
-    if (url.isHttps()) {
-      return true;
-    }
-    String host = url.host();
-    if ("localhost".equalsIgnoreCase(host)) {
-      return true;
-    }
-    // Only IP literals: for anything else, getByName() would do a DNS lookup.
-    if (!host.contains(":") && !host.matches("[0-9.]+")) {
-      return false;
-    }
-    try {
-      return InetAddress.getByName(host).isLoopbackAddress();
-    } catch (UnknownHostException e) {
-      return false;
-    }
   }
 
   static InetSocketAddress parseAddress(String hostPort) {

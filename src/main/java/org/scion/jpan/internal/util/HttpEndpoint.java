@@ -14,6 +14,10 @@
 
 package org.scion.jpan.internal.util;
 
+import java.net.InetAddress;
+import java.net.UnknownHostException;
+import okhttp3.HttpUrl;
+
 /** Helpers for building HTTP(S) URLs for bootstrap and control-plane endpoints. */
 public final class HttpEndpoint {
 
@@ -36,5 +40,32 @@ public final class HttpEndpoint {
       normalized = normalized.substring(0, normalized.length() - 1);
     }
     return normalized;
+  }
+
+  /**
+   * @return true if the URL uses https, or http to a loopback address ("localhost" or a loopback IP
+   *     literal). Host names are not resolved.
+   */
+  public static boolean isSecure(String baseUrl) {
+    HttpUrl url = HttpUrl.parse(baseUrl);
+    if (url == null) {
+      return false;
+    }
+    if (url.isHttps()) {
+      return true;
+    }
+    String host = url.host();
+    if ("localhost".equalsIgnoreCase(host)) {
+      return true;
+    }
+    // Only IP literals: for anything else, getByName() would do a DNS lookup.
+    if (!host.contains(":") && !host.matches("[0-9.]+")) {
+      return false;
+    }
+    try {
+      return InetAddress.getByName(host).isLoopbackAddress();
+    } catch (UnknownHostException e) {
+      return false;
+    }
   }
 }

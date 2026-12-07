@@ -18,10 +18,6 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import okhttp3.OkHttpClient;
-import okhttp3.Request;
-import okhttp3.RequestBody;
-import okhttp3.Response;
-import okhttp3.ResponseBody;
 import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.ScionUtil;
 import org.scion.jpan.internal.bootstrap.LocalAS;
@@ -57,66 +53,64 @@ public class PathServiceRpc {
   }
 
   public synchronized Segments.ListSegmentsResponse segments(long srcIA, long dstIA) {
-    Segments.ListSegmentsRequest protoRequest =
-        Segments.ListSegmentsRequest.newBuilder().setSrcIsdAs(srcIA).setDstIsdAs(dstIA).build();
-    RequestBody requestBody = RequestBody.create(protoRequest.toByteArray());
+    byte[] request =
+        Segments.ListSegmentsRequest.newBuilder()
+            .setSrcIsdAs(srcIA)
+            .setDstIsdAs(dstIA)
+            .build()
+            .toByteArray();
 
     String error = "No control services found in topology";
     for (int i = 0; i < services.size(); i++) {
       PathService ps = services.get(0); // Always get the first one!
       ps.init();
       String baseUrl = HttpEndpoint.normalizeBaseUrl(ps.address, "http");
-      Request.Builder requestBuilder =
-          new Request.Builder()
-              .url(baseUrl + "/" + Config.getNApiSegmentServiceName())
-              .addHeader("Content-type", "application/proto");
-      // Skip token if we are using plain http.
-      String apiAuthToken =
-          ProtoHttp.tokenIfHttps(baseUrl, localAS.getSnapTokenSource().getToken());
-      if (apiAuthToken != null && !apiAuthToken.isEmpty()) {
-        requestBuilder.addHeader("Authorization", "Bearer " + apiAuthToken);
-      }
-      Request request =
-          requestBuilder
-              //            .addHeader("User-Agent", "OkHttp Bot")
-              .post(requestBody)
-              .build();
-
-      try (Response response = httpClient.newCall(request).execute()) {
-        ResponseBody body = response.body();
-        if (!response.isSuccessful() || body == null) {
-          String srcIsdAs = ScionUtil.toStringIA(srcIA);
-          String dstIsdAs = ScionUtil.toStringIA(dstIA);
-          String str = body != null ? body.string() : null;
-          if (response.code() == 400) {
-            String msg = "Error while requesting segments: " + srcIsdAs + " -> " + dstIsdAs;
-            msg += " -> BAD_REQUEST: " + response.message();
-            LOG.info(msg);
-            throw new ScionRuntimeException(msg);
-          }
-          if (response.code() == 500) {
-            String msg = "Error while requesting segments: " + srcIsdAs + " -> " + dstIsdAs;
-            msg += " -> INTERNAL_SERVER_ERROR -> failed (AS unreachable?): " + response.message();
-            LOG.info(msg);
-            throw new ScionRuntimeException(msg);
-          }
-
-          LOG.warn(
-              "While connecting path service {}: code={} msg={}", ps.address, response.code(), str);
-          throw new IOException("Unexpected code " + response.code() + ": " + str);
+      String token = ProtoHttp.tokenIfSecure(baseUrl, localAS.getSnapTokenSource().getToken());
+      try {
+        byte[] response =
+            ProtoHttp.post(
+                httpClient, baseUrl + "/" + Config.getNApiSegmentServiceName(), request, token);
+        return Segments.ListSegmentsResponse.newBuilder().mergeFrom(response).build();
+      } catch (ProtoHttp.HttpStatusException e) {
+        String msg = errorFor(e, srcIA, dstIA);
+        if (msg != null) {
+          LOG.info(msg);
+          throw new ScionRuntimeException(msg);
         }
-        return Segments.ListSegmentsResponse.newBuilder().mergeFrom(body.bytes()).build();
+        error = handleError(ps, e);
       } catch (IOException e) {
-        error = e.getMessage();
-        LOG.warn("Error connecting path service {}: {}", ps.address, error);
-        ps.close();
-        // Move CS to end of list
-        services.add(services.remove(0));
+        error = handleError(ps, e);
       }
     }
 
     throw new ScionRuntimeException(
         "Error while connecting to SCION network, no path service available: " + error);
+  }
+
+  /**
+   * @return the message for an error that another path service would report as well, else null
+   */
+  private static String errorFor(ProtoHttp.HttpStatusException e, long srcIA, long dstIA) {
+    String msg =
+        "Error while requesting segments: "
+            + ScionUtil.toStringIA(srcIA)
+            + " -> "
+            + ScionUtil.toStringIA(dstIA);
+    if (e.getCode() == 400) {
+      return msg + " -> BAD_REQUEST: " + e.getMessage();
+    }
+    if (e.getCode() == 500) {
+      return msg + " -> INTERNAL_SERVER_ERROR -> failed (AS unreachable?): " + e.getMessage();
+    }
+    return null;
+  }
+
+  private String handleError(PathService ps, IOException e) {
+    LOG.warn("Error connecting path service {}: {}", ps.address, e.getMessage());
+    ps.close();
+    // Move CS to end of list
+    services.add(services.remove(0));
+    return e.getMessage();
   }
 
   private static class PathService {

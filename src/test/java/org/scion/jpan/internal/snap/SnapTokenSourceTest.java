@@ -125,6 +125,23 @@ class SnapTokenSourceTest {
   }
 
   @Test
+  void rejectedApiKey_isNotRetried() throws IOException {
+    try (MockSnapApiTokenService aa = MockSnapApiTokenService.startWithJwt(0)) {
+      String initial = AAClient.fetch(KEY, aa.getBaseUrl()).snapToken;
+      aa.rejectApiKey();
+      int before = aa.getRequestCount();
+      SnapTokenSource source = SnapTokenSource.fromApiKey(KEY, aa.getBaseUrl(), initial, 50);
+      try {
+        TestUtil.sleep(500);
+        // Before, a rejected key was retried after every retry delay, forever.
+        assertEquals(1, aa.getRequestCount() - before);
+      } finally {
+        source.close();
+      }
+    }
+  }
+
+  @Test
   void expiredTokens_areNotRenewedInATightLoop() throws IOException {
     // Every token is already expired when it is issued (lifetime 0, e.g. clock skew).
     try (MockSnapApiTokenService aa = MockSnapApiTokenService.startWithJwt(0)) {
