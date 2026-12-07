@@ -18,6 +18,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.SocketOption;
 import java.nio.ByteBuffer;
+import java.nio.channels.ClosedSelectorException;
 import java.nio.channels.SelectionKey;
 import java.nio.channels.Selector;
 import java.util.*;
@@ -215,8 +216,7 @@ public class ScmpSenderAsync implements AutoCloseable {
         // In SNAP mode, this is the channel of the SNAP tunnel; it only signals readiness, the
         // packets are read through the tunnel (see receiveUnderlay()).
         this.selector = super.channel().provider().openSelector();
-        super.channel().configureBlocking(false);
-        super.channel().register(this.selector, SelectionKey.OP_READ);
+        registerReadSelector(this.selector);
 
         if (port == null || port < 0) {
           ensureBound();
@@ -292,29 +292,51 @@ public class ScmpSenderAsync implements AutoCloseable {
     }
 
     private void receiveAsync() throws IOException {
-      // Whether this reads the plain-UDP outer channel or the SNAP tunnel's real transport
-      // channel is decided by which one was registered with `selector` in the constructor;
-      // readIncomingScmp()/receiveUnderlay() below go through the channel's Underlay either way.
-      while (selector.isOpen() && selector.select() > 0) {
-        Iterator<SelectionKey> iter = selector.selectedKeys().iterator();
-        while (iter.hasNext()) {
-          SelectionKey key = iter.next();
-          iter.remove();
-          if (key.isValid() && key.isReadable()) {
-            readIncomingScmp();
+      // The selector waits on the underlay's channel (plain UDP or the SNAP tunnel's socket);
+      // readIncomingScmp()/receiveUnderlay() read through the channel's Underlay either way.
+      try {
+        while (selector.isOpen()) {
+          // Packets that the underlay has already read (SNAP: during a handshake) are not
+          // reported by the selector; it is woken when one arrives.
+          if (!hasPendingUnderlayPackets()) {
+            selector.select();
+            if (removeReadableKey()) {
+              readIncomingScmp();
+            }
+          }
+          // Packets the underlay has queued are not reported by the selector: read them all.
+          while (hasPendingUnderlayPackets() && readIncomingScmp()) {
+            // continue
           }
         }
+      } catch (ClosedSelectorException e) {
+        // close() ran concurrently
       }
     }
 
-    private void readIncomingScmp() throws IOException {
+    /** Clears the selected keys; returns whether one of them was readable. */
+    private boolean removeReadableKey() {
+      boolean readable = false;
+      Iterator<SelectionKey> iter = selector.selectedKeys().iterator();
+      while (iter.hasNext()) {
+        SelectionKey key = iter.next();
+        iter.remove();
+        readable |= key.isValid() && key.isReadable();
+      }
+      return readable;
+    }
+
+    /**
+     * @return false if nothing was available.
+     */
+    private boolean readIncomingScmp() throws IOException {
       readLock().lock();
       try {
         ByteBuffer buffer = super.getBufferReceive(DEFAULT_BUFFER_SIZE);
         buffer.clear();
         InetSocketAddress srcAddress = receiveUnderlay(buffer);
         if (srcAddress == null) {
-          return;
+          return false;
         }
         buffer.flip();
         if (validate(buffer)) {
@@ -334,15 +356,17 @@ public class ScmpSenderAsync implements AutoCloseable {
 
           if (hdrType != HeaderConstants.HdrTypes.SCMP) {
             log.debug("SCMP receive: dropping non-SCMP packet (hdrType={})", hdrType);
-            return; // drop
+            return true; // drop
           }
           handleIncomingScmp(buffer, receivePath);
         } else {
           log.debug("SCMP receive: validation failed, dropping {} bytes", buffer.remaining());
         }
+        return true;
       } catch (ScionException e) {
         // Validation problem -> ignore
         handler.onException(e);
+        return true;
       } finally {
         readLock().unlock();
       }
@@ -394,6 +418,7 @@ public class ScmpSenderAsync implements AutoCloseable {
 
     @Override
     public void close() throws IOException {
+      unregisterReadSelector(selector);
       selector.close();
       super.close();
     }

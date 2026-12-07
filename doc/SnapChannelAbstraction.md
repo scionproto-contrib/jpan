@@ -32,7 +32,12 @@ implements the WireGuard-like protocol:
 - **Keepalive:** one thread per tunnel sends keepalives when idle and triggers renewals, also for
   channels that only receive.
 - **Blocking mode:** the `DatagramChannel` stays non-blocking (for the handshake and selectors);
-  blocking mode is emulated.
+  blocking mode is emulated. Like a `DatagramChannel`, a new channel is blocking.
+- **Selectors:** a handshake may read data packets from the `DatagramChannel` and queue them. A
+  selector on the `DatagramChannel` does not see them, so users of a selector
+  (`SelectingDatagramChannel`, `ScmpSenderAsync`) check `Underlay.hasPendingPackets()` before
+  waiting, and register the selector with `Underlay.addWakeupSelector()`, which wakes it when a
+  packet is queued.
 - **Receiving:** data packets are decrypted and checked against a replay window. Handshake
   responses that arrive while another thread receives are handed over to the thread that waits for
   the handshake.

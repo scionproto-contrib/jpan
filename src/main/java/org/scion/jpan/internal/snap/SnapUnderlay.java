@@ -19,6 +19,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.channels.DatagramChannel;
+import java.nio.channels.Selector;
 import org.scion.jpan.Path;
 import org.scion.jpan.internal.Underlay;
 
@@ -59,7 +60,8 @@ public final class SnapUnderlay implements Underlay {
 
   /**
    * The real, OS-backed channel carrying encrypted SNAP traffic, e.g. for selector registration. It
-   * stays non-blocking; blocking mode is emulated, see {@link #configureBlocking}.
+   * stays non-blocking; blocking mode is emulated, see {@link #configureBlocking}. A selector on it
+   * does not report queued packets, see {@link #hasPendingPackets()}.
    */
   @Override
   public DatagramChannel channel() {
@@ -77,6 +79,21 @@ public final class SnapUnderlay implements Underlay {
   @Override
   public InetSocketAddress receive(ByteBuffer buffer) throws IOException {
     return tunnel.receivePacket(buffer);
+  }
+
+  @Override
+  public boolean hasPendingPackets() {
+    return tunnel.hasPendingPackets();
+  }
+
+  @Override
+  public void addWakeupSelector(Selector selector) {
+    tunnel.addWakeupSelector(selector);
+  }
+
+  @Override
+  public void removeWakeupSelector(Selector selector) {
+    tunnel.removeWakeupSelector(selector);
   }
 
   /**

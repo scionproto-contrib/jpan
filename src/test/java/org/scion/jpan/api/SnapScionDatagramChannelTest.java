@@ -136,6 +136,16 @@ class SnapScionDatagramChannelTest {
     void accept(ScionDatagramChannel channel) throws IOException;
   }
 
+  @Test
+  void open_isBlockingByDefault() throws Exception {
+    // Like a DatagramChannel, and like the plain UDP underlay.
+    try (MockNetwork2 nw = MockNetwork2.startSnap(MockNetwork2.Topology.TINY4B, "ASff00_0_112");
+        ScionDatagramChannel channel = ScionDatagramChannel.open()) {
+      assertNotNull(nw.getSnapService());
+      assertTrue(channel.isBlocking());
+    }
+  }
+
   @ParameterizedTest
   @CsvSource({"true, true", "false, true", "true, false", "false, false"})
   void isBlocking(boolean isBlocking, boolean useRead) throws Exception {
