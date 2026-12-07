@@ -188,6 +188,7 @@ public class ScionDatagramChannel extends AbstractScionChannel<ScionDatagramChan
       ByteBuffer buffer = getBufferSend(srcBuffer.remaining());
       checkPathAndBuildHeaderUDP(buffer, path, srcBuffer.remaining());
       int headerSize = buffer.position();
+      int srcPosition = srcBuffer.position();
       try {
         buffer.put(srcBuffer);
       } catch (BufferOverflowException e) {
@@ -195,6 +196,11 @@ public class ScionDatagramChannel extends AbstractScionChannel<ScionDatagramChan
       }
       buffer.flip();
       int size = sendRaw(buffer, path);
+      if (size == 0) {
+        // Send buffer full, nothing sent: like DatagramChannel, leave srcBuffer unchanged.
+        srcBuffer.position(srcPosition);
+        return 0;
+      }
       return size - headerSize;
     } finally {
       writeLock().unlock();
@@ -244,11 +250,17 @@ public class ScionDatagramChannel extends AbstractScionChannel<ScionDatagramChan
 
       ByteBuffer buffer = getBufferSend(src.remaining());
       int len = src.remaining();
+      int srcPosition = src.position();
       checkPathAndBuildHeaderUDP(buffer, path, len);
       buffer.put(src);
       buffer.flip();
 
       int sent = sendRaw(buffer, path);
+      if (sent == 0) {
+        // Send buffer full, nothing sent: like DatagramChannel, leave src unchanged.
+        src.position(srcPosition);
+        return 0;
+      }
       if (sent < buffer.limit() || buffer.remaining() > 0) {
         throw new ScionException("Failed to send all data.");
       }

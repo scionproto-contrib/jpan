@@ -17,11 +17,13 @@ package org.scion.jpan.internal.snap;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.security.SecureRandom;
 import java.util.Arrays;
+import java.util.concurrent.TimeUnit;
 import org.bouncycastle.crypto.params.X25519PrivateKeyParameters;
 import org.junit.jupiter.api.Test;
 
@@ -75,5 +77,18 @@ class NoiseHandshakeTest {
 
   private static byte[] mac2(byte[] initPacket) {
     return Arrays.copyOfRange(initPacket, MAC2_OFFSET, WireGuardPacket.HANDSHAKE_INIT_LEN);
+  }
+
+  @Test
+  void timestamps_areStrictlyIncreasing() {
+    // Before, timestamps had millisecond resolution, so inits in the same millisecond collided.
+    long last = NoiseHandshake.nextTimestampNanos();
+    for (int i = 0; i < 10_000; i++) {
+      long next = NoiseHandshake.nextTimestampNanos();
+      assertTrue(next > last);
+      last = next;
+    }
+    long diffMillis = TimeUnit.NANOSECONDS.toMillis(last) - System.currentTimeMillis();
+    assertTrue(Math.abs(diffMillis) < 5000, "diff=" + diffMillis);
   }
 }

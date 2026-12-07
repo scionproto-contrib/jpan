@@ -20,11 +20,18 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
+import java.time.Duration;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.scion.jpan.*;
 import org.scion.jpan.internal.util.IPHelper;
 import org.scion.jpan.testutil.*;
@@ -62,6 +69,47 @@ class SnapScionDatagramChannelTest {
         // The source address is the tunnel address assigned by the data plane.
         assertNotNull(channel.getOverrideSourceAddress());
         assertArrayEquals(sent, TestUtil.receiveWithRetry(channel));
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void bindOrConnect_performsHandshake(boolean connect) throws Exception {
+    try (MockNetwork2 nw = MockNetwork2.startSnap(MockNetwork2.Topology.TINY4B, "ASff00_0_112")) {
+      ScionService service = Scion.defaultService();
+      Path path = service.getPaths(DST_IA, DST_ADDRESS).get(0);
+      try (ScionDatagramChannel channel =
+          ScionDatagramChannel.newBuilder().service(service).open()) {
+        assertEquals(0, nw.getSnapService().getHandshakeCount());
+        // Before, the first handshake happened with the first send or receive.
+        if (connect) {
+          channel.connect(path);
+        } else {
+          channel.bind(null);
+        }
+        assertEquals(1, nw.getSnapService().getHandshakeCount());
+      }
+    }
+  }
+
+  @Test
+  void close_abortsHandshakeInBind() throws Exception {
+    try (MockNetwork2 nw = MockNetwork2.startSnap(MockNetwork2.Topology.TINY4B, "ASff00_0_112")) {
+      nw.getSnapService().dropHandshakeInits(100);
+      ScionDatagramChannel channel =
+          ScionDatagramChannel.newBuilder().service(Scion.defaultService()).open();
+      ExecutorService pool = Executors.newSingleThreadExecutor();
+      try {
+        Future<?> bind = pool.submit(() -> channel.bind(null));
+        TestUtil.waitFor(
+            () -> nw.getSnapService().getHandshakeInitCount() >= 1, 5000, "handshake init");
+        // Before, close() waited for the lock that bind() holds during the handshake (up to 90 s).
+        assertTimeoutPreemptively(Duration.ofSeconds(2), channel::close);
+        assertThrows(ExecutionException.class, () -> bind.get(2, TimeUnit.SECONDS));
+      } finally {
+        pool.shutdownNow();
+        channel.close();
       }
     }
   }

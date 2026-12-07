@@ -109,9 +109,14 @@ public final class SnapUnderlay implements Underlay {
     return tunnel.isBlocking();
   }
 
-  /** No NAT mapping: it would run STUN probes over the tunnel's socket. */
+  /**
+   * Performs the first handshake, so that bind() and connect() fail if the data plane cannot be
+   * reached. No NAT mapping: it would run STUN probes over the tunnel's socket.
+   */
   @Override
-  public void onBound() {}
+  public void onBound() throws IOException {
+    tunnel.ensureUsableSession();
+  }
 
   /**
    * Not necessary for SNAP, and binding may actually fail because SNAP needs some time to free up

@@ -35,6 +35,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.LongSupplier;
 import org.bouncycastle.crypto.InvalidCipherTextException;
 import org.scion.jpan.ScionRuntimeException;
@@ -88,6 +89,16 @@ final class SnapTunnel {
   private static final long REKEY_ATTEMPT_TIME_MILLIS = TimeUnit.SECONDS.toMillis(90);
 
   /**
+   * KEEPALIVE_TIMEOUT + REKEY_TIMEOUT: like scion-sdk (wgx-proto timers), if data was sent and
+   * nothing at all was received for this long, the data plane may have lost the session (e.g. after
+   * a restart), so a new handshake is started.
+   */
+  static final long DEAD_PEER_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(10 + 5);
+
+  // Retry interval of a blocking send while the socket's send buffer is full.
+  private static final long WRITABLE_RETRY_NANOS = TimeUnit.MILLISECONDS.toNanos(1);
+
+  /**
    * REHANDSHAKE_BUDGET: how long a previously established tunnel keeps trying to re-establish its
    * session before it is closed for good.
    */
@@ -122,6 +133,13 @@ final class SnapTunnel {
   // first handshake and stopped in close().
   private final long keepaliveIntervalNanos;
   private volatile long lastSendNanos;
+  // For dead-peer detection, see DEAD_PEER_TIMEOUT_NANOS: the last authenticated packet received,
+  // and whether data was sent since then (consumed when the handshake is requested).
+  private volatile long lastReceivedNanos;
+  private volatile boolean wantHandshake;
+  // Set when the peer seems dead: the next ensureConnected() re-handshakes although the session is
+  // not due for rekey yet.
+  private volatile boolean forceRehandshake;
   private volatile ScheduledExecutorService keepaliveTimer;
   // Whether a background renewal (see requestRenewal()) is scheduled or running.
   private final AtomicBoolean renewalScheduled = new AtomicBoolean();
@@ -462,13 +480,17 @@ final class SnapTunnel {
     SnapSession session = sessions.current;
     if (session != null) {
       long ageNanos = session.ageNanos(nanoClock.getAsLong());
-      if (ageNanos < REKEY_AFTER_NANOS) {
+      if (forceRehandshake) {
+        log.info("SNAP data plane seems unresponsive, re-handshaking");
+      } else if (ageNanos < REKEY_AFTER_NANOS) {
         return;
+      } else {
+        log.info(
+            "SNAP session expired after {}s, re-handshaking",
+            TimeUnit.NANOSECONDS.toSeconds(ageNanos));
       }
-      log.info(
-          "SNAP session expired after {}s, re-handshaking",
-          TimeUnit.NANOSECONDS.toSeconds(ageNanos));
     }
+    forceRehandshake = false;
 
     long attemptStartNanos = System.nanoTime();
     try {
@@ -653,6 +675,9 @@ final class SnapTunnel {
             init.localIndex, authenticated.response.senderIndex, keys, nanoClock.getAsLong());
     // Keep the replaced session for decrypting packets that are still in flight.
     sessions = new Sessions(next, sessions.current);
+    // The response is an authenticated packet from the data plane.
+    lastReceivedNanos = nanoClock.getAsLong();
+    wantHandshake = false;
     log.info("SNAP tunnel established, assigned address: {}", localTunnelAddress);
     startKeepaliveTimer();
   }
@@ -907,9 +932,10 @@ final class SnapTunnel {
   }
 
   /**
-   * Requests a renewal if the session is due for rekey, otherwise sends a WireGuard keepalive (data
-   * packet with empty plaintext) if nothing was sent for one keepalive interval. Like WireGuard's
-   * persistent keepalive, any outgoing packet resets the idle time.
+   * Requests a renewal if the session is due for rekey or the data plane seems unresponsive (see
+   * {@link #DEAD_PEER_TIMEOUT_NANOS}), otherwise sends a WireGuard keepalive (data packet with
+   * empty plaintext) if nothing was sent for one keepalive interval. Like WireGuard's persistent
+   * keepalive, any outgoing packet resets the idle time.
    *
    * @return nanoseconds until the next check
    */
@@ -920,12 +946,17 @@ final class SnapTunnel {
       return intervalNanos;
     }
     if (session.ageNanos(nanoClock.getAsLong()) >= REKEY_AFTER_NANOS) {
-      // Only sendPacket() and the start of receivePacket() request a renewal. A receive-only
+      // Otherwise, only sending, receiving and sourceAddress() request a renewal. A receive-only
       // application, e.g. one blocked in receivePacket(), never does, so without this the session
       // would expire and the keepalives would be sent with keys the data plane rejects. The
       // renewal runs on this (single) timer thread right after this tick; its handshake init
       // counts as outgoing traffic, so no keepalive is needed. A failure is retried on the next
       // tick, until the tunnel is closed for good.
+      requestRenewal();
+      return intervalNanos;
+    }
+    if (isPeerDead()) {
+      forceRehandshake = true;
       requestRenewal();
       return intervalNanos;
     }
@@ -936,6 +967,28 @@ final class SnapTunnel {
     log.debug("SNAP sending keepalive to {}", dataPlaneAddress);
     sendToDataPlane(encrypt(new byte[0]));
     return intervalNanos;
+  }
+
+  /** Records an authenticated packet (including keepalives) for dead-peer detection. */
+  private byte[] recordReceived(byte[] plaintext) {
+    if (plaintext != null) {
+      lastReceivedNanos = nanoClock.getAsLong();
+      wantHandshake = false;
+    }
+    return plaintext;
+  }
+
+  /**
+   * Like scion-sdk (wgx-proto's Timers::decide()): data was sent after the last packet was
+   * received, and nothing was received for {@link #DEAD_PEER_TIMEOUT_NANOS}. True only once per
+   * such episode: the next data packet sent re-arms it, a received packet disarms it.
+   */
+  private boolean isPeerDead() {
+    if (wantHandshake && nanoClock.getAsLong() - lastReceivedNanos >= DEAD_PEER_TIMEOUT_NANOS) {
+      wantHandshake = false;
+      return true;
+    }
+    return false;
   }
 
   byte[] encrypt(byte[] scionPacket) {
@@ -963,12 +1016,12 @@ final class SnapTunnel {
       return null;
     }
     if (packet.receiverIndex == cur.localIndex) {
-      return cur.decrypt(packet);
+      return recordReceived(cur.decrypt(packet));
     }
     if (prev != null
         && packet.receiverIndex == prev.localIndex
         && prev.ageNanos(nanoClock.getAsLong()) < REJECT_AFTER_NANOS) {
-      return prev.decrypt(packet);
+      return recordReceived(prev.decrypt(packet));
     }
     log.debug(
         "SNAP decrypt: receiverIndex mismatch: got {} expected {}",
@@ -986,12 +1039,30 @@ final class SnapTunnel {
   // continues with the current session. SnapSession.encrypt() and the channel are thread-safe.
   int sendPacket(byte[] scionPacket) throws IOException {
     ensureUsableSession();
-    int sent = sendToDataPlane(encrypt(scionPacket));
+    byte[] datagram = encrypt(scionPacket);
+    int sent = sendToDataPlane(datagram);
+    // Socket send buffer full: a blocking tunnel retries (like scion-sdk), a non-blocking one
+    // reports 0 (nothing sent), like DatagramChannel.
+    while (sent == 0 && blocking) {
+      awaitWritable();
+      sent = sendToDataPlane(datagram);
+    }
+    if (sent > 0 && scionPacket.length > 0) {
+      wantHandshake = true;
+    }
     // The channel is non-blocking, so send() is all-or-nothing: either the whole encrypted
     // datagram went out or none of it did (sent == 0). Report the SCION-level byte count, since
     // that -- not the encrypted wire size -- is what callers (e.g. ScionDatagramChannel.send())
     // expect back.
     return sent > 0 ? scionPacket.length : sent;
+  }
+
+  /** Waits briefly before a blocking send is retried; a full send buffer is rare. */
+  private void awaitWritable() throws IOException {
+    LockSupport.parkNanos(WRITABLE_RETRY_NANOS);
+    if (Thread.currentThread().isInterrupted()) {
+      throw closeByInterrupt();
+    }
   }
 
   /**

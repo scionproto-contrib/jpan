@@ -232,9 +232,18 @@ public class ScionService {
 
     // Try SNAP discovery service
     if (Config.isUnderlaySnapAllowed()) {
-      T service = serviceFromSnapAuth(builder);
-      if (service != null) {
-        return service;
+      validateSnapAuthConfig();
+      try {
+        T service = serviceFromSnapAuth(builder);
+        if (service != null) {
+          return service;
+        }
+      } catch (RuntimeException e) {
+        if (Config.getUnderlayMode() != Config.UnderlayMode.AUTO) {
+          throw e;
+        }
+        // "auto": SNAP if available, otherwise UDP.
+        LOG.warn("SNAP bootstrap failed, trying other bootstrap methods: {}", e.toString());
       }
     }
 
@@ -286,6 +295,17 @@ public class ScionService {
     throw new ScionRuntimeException("Could not connect to daemon, DNS or bootstrap resource.");
   }
 
+  /** Configuration errors are reported in every underlay mode, also in "auto". */
+  private static void validateSnapAuthConfig() {
+    String authKey = Config.getSnapAuthKey();
+    String authService = Config.getSnapAuthenticationService();
+    if (authService != null && authKey == null) {
+      throw new ScionRuntimeException("SNAP auth service configured but no auth key is given");
+    } else if (authKey != null && authService == null) {
+      throw new ScionRuntimeException("SNAP auth key is configured but no auth service is given");
+    }
+  }
+
   /**
    * Bootstraps via a path service with a SNAP token: either an explicitly configured token, or one
    * obtained from the auth service with the API key. The path services are explicitly configured,
@@ -298,11 +318,6 @@ public class ScionService {
   private static <T extends ScionService> T serviceFromSnapAuth(Builder<T> builder) {
     String authKey = Config.getSnapAuthKey();
     String authService = Config.getSnapAuthenticationService();
-    if (authService != null && authKey == null) {
-      throw new ScionRuntimeException("SNAP auth service configured but no auth key is given");
-    } else if (authKey != null && authService == null) {
-      throw new ScionRuntimeException("SNAP auth key is configured but no auth service is given");
-    }
     String apiToken = getExplicitSnapToken(builder);
     boolean isTokenFromApiKey = isEmpty(apiToken);
     String pathServices = Config.getPathService();

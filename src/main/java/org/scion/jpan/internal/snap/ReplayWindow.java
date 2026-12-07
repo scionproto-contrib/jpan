@@ -21,8 +21,8 @@ import java.util.Arrays;
  * {@code ReceivingKeyCounterValidator} in gotatun's {@code noise/session.rs}.
  *
  * <p>Counters are treated as unsigned 64-bit values. A counter is rejected if it was already seen,
- * if it lies more than {@link #WINDOW_BITS} behind the highest counter seen so far, or if it is
- * {@code >=} {@link #REJECT_AFTER_MESSAGES}.
+ * if it lies {@link #WINDOW_BITS} or more behind the highest counter seen so far (it would share a
+ * bit with a newer counter), or if it is {@code >=} {@link #REJECT_AFTER_MESSAGES}.
  *
  * <p>Usage: call {@link #willAccept} before decrypting (cheap pre-check), and {@link #markReceived}
  * only AFTER the packet has been successfully authenticated, so that forged packets cannot advance

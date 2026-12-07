@@ -19,6 +19,10 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.scion.jpan.testutil.MockSnapApiTokenService;
@@ -88,6 +92,37 @@ class SnapIdentityTest {
       } finally {
         identity.close();
         source.close();
+      }
+    }
+  }
+
+  @Test
+  void waitingForOtherRegistration_endsWhenCancelled() throws Exception {
+    try (MockSnapService snap = MockSnapService.start(MockSnapService.ADDRESS)) {
+      // Registration fails, then backs off for a long time while holding the registration lock.
+      snap.failIdentityRegistrations(100);
+      SnapIdentity identity =
+          new SnapIdentity(new SnapControlClient(snap.getControlUrl(), null), 60_000);
+      ExecutorService pool = Executors.newFixedThreadPool(2);
+      CountDownLatch cancelA = new CountDownLatch(1);
+      CountDownLatch cancelB = new CountDownLatch(1);
+      try {
+        Future<Boolean> a = pool.submit(() -> identity.ensureRegistered(cancelA));
+        TestUtil.waitFor(() -> snap.getRegisterIdentityCallCount() >= 1, 5000, "registration");
+        Future<Boolean> b = pool.submit(() -> identity.ensureRegistered(cancelB));
+        TestUtil.sleep(100);
+        assertFalse(b.isDone());
+
+        // Before, B waited (in a synchronized method) until A's backoff ended.
+        cancelB.countDown();
+        assertFalse(b.get(1, TimeUnit.SECONDS));
+        assertFalse(a.isDone());
+
+        cancelA.countDown();
+        assertFalse(a.get(1, TimeUnit.SECONDS));
+      } finally {
+        pool.shutdownNow();
+        identity.close();
       }
     }
   }

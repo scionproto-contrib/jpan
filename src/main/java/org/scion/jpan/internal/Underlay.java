@@ -56,8 +56,13 @@ public interface Underlay {
 
   boolean isBlocking();
 
-  /** Called after the channel has been bound, and before receiving. Must be idempotent. */
-  void onBound();
+  /**
+   * Called after the channel has been bound (explicitly, or implicitly by connect(), send() or
+   * receive()), and before receiving. Must be idempotent.
+   *
+   * @throws IOException e.g. if a SNAP tunnel cannot be established
+   */
+  void onBound() throws IOException;
 
   /**
    * @return whether the channel should be bound to a port of the local AS's dispatcher port range.

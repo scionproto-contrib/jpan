@@ -131,8 +131,8 @@ public class LocalAsFromPathService {
     for (LocalAS.ServiceNode node : nodes) {
       try {
         return query(node.getIpString(), apiAuthToken);
-      } catch (IOException e) {
-        LOG.warn("ERROR contacting path service: {}", node.getIpString());
+      } catch (IOException | IllegalArgumentException e) {
+        LOG.warn("Error contacting path service {}: {}", node.getIpString(), e.toString());
       }
     }
     LOG.error("Path services unreachable: {}", in);

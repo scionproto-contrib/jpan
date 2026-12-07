@@ -1,7 +1,7 @@
 # SNAP channel abstraction
 
 How a channel sends and receives via SNAP. For the services and bootstrap, see
-`SnapArchitecture.md`.
+[SnapArchitecture.md](SnapArchitecture.md).
 
 ## Underlay
 
@@ -23,16 +23,21 @@ Differences of `SnapUnderlay`:
 implements the WireGuard-like protocol:
 
 - **Handshake:** Noise IK with the data plane's static key, the shared client identity and its PSK.
-  An init is retransmitted after 5 s, and a handshake gives up after 90 s. Under load the data
-  plane answers with a cookie reply, which is used for the next init. A response that cannot be
-  authenticated (e.g. forged) is ignored and the handshake keeps waiting, like in WireGuard.
+  The first handshake happens when the channel is bound or connected (explicitly, or implicitly by
+  the first send or receive). An init is retransmitted after 5 s, and a handshake gives up after
+  90 s. Under load the data plane answers with a cookie reply; the init is then resent at once with
+  the cookie. A response that cannot be authenticated (e.g. forged) is ignored and the handshake
+  keeps waiting, like in WireGuard.
 - **Rekey:** after 120 s the session is renewed in the background while the current session is
   still used. Only a session older than 180 s blocks sending and receiving until a new handshake
   has completed. If renewals keep failing for 10 minutes, the tunnel is closed.
 - **Keepalive:** one thread per tunnel sends keepalives when idle and triggers renewals, also for
   channels that only receive.
+- **Dead peer:** like scion-sdk, if data was sent but nothing was received for 15 s, the timer
+  starts a new handshake.
 - **Blocking mode:** the `DatagramChannel` stays non-blocking (for the handshake and selectors);
-  blocking mode is emulated. Like a `DatagramChannel`, a new channel is blocking.
+  blocking mode is emulated. Like a `DatagramChannel`, a new channel is blocking. If the socket
+  buffer is full, a blocking send retries and a non-blocking send returns 0.
 - **Selectors:** a handshake may read data packets from the `DatagramChannel` and queue them. A
   selector on the `DatagramChannel` does not see them, so users of a selector
   (`SelectingDatagramChannel`, `ScmpSenderAsync`) check `Underlay.hasPendingPackets()` before
