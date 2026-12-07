@@ -66,8 +66,7 @@ public class ScionService {
     BOOTSTRAP_SERVER_IP,
     BOOTSTRAP_VIA_DNS,
     BOOTSTRAP_TOPO_FILE,
-    BOOTSTRAP_PATH_SERVICE,
-    BOOTSTRAP_SNAP
+    BOOTSTRAP_PATH_SERVICE
   }
 
   protected ScionService(Builder<?> builder) {
@@ -82,7 +81,6 @@ public class ScionService {
   static <T extends ScionService> T create(String addressOrHost, Mode mode, Builder<T> builder) {
     final LocalAS localAS;
     if (mode != Mode.BOOTSTRAP_PATH_SERVICE
-        && mode != Mode.BOOTSTRAP_SNAP
         && Config.getUnderlayMode() == Config.UnderlayMode.SNAP) {
       // Only the path service (endhost API) advertises a SNAP data plane. Fail here rather than
       // on every channel creation.
@@ -104,7 +102,6 @@ public class ScionService {
         }
         return builder.localAs(localAS).daemonService(daemonService).build();
       case BOOTSTRAP_PATH_SERVICE:
-      case BOOTSTRAP_SNAP:
         LOG.info("Bootstrapping with path service: {}", addressOrHost);
         SnapTokenSource tokenSource = builder.snapTokenSource;
         if (tokenSource == null) {
@@ -366,7 +363,7 @@ public class ScionService {
             : SnapTokenSource.ofStatic(apiToken);
     try {
       builder.snapTokenSource = tokenSource;
-      return create(pathServices, Mode.BOOTSTRAP_SNAP, builder);
+      return create(pathServices, Mode.BOOTSTRAP_PATH_SERVICE, builder);
     } catch (RuntimeException e) {
       // In "auto" mode, the other bootstrap methods must not use the closed token source.
       builder.snapTokenSource = null;
