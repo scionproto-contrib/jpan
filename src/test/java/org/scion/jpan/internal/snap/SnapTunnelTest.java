@@ -74,6 +74,8 @@ class SnapTunnelTest {
     tunnels.forEach(SnapTunnel::close);
     pool.shutdownNow();
     mockSnapService.close();
+    // The mock checks mac1 and the timestamp of every init, like a real data plane.
+    assertEquals(0, mockSnapService.getRejectedInitCount());
   }
 
   private SnapTunnel.Builder tunnel() {
@@ -537,7 +539,15 @@ class SnapTunnelTest {
     // like the Rust client's PERSISTENT_KEEPALIVE_SECONDS.
     SnapTunnel tunnel = build(tunnel().keepaliveInterval(50));
     tunnel.ensureConnected();
-    waitForKeepalives(2);
+    waitForKeepalives(3); // the first one confirms the handshake
+  }
+
+  @Test
+  void keepalive_sentRightAfterHandshake() throws IOException {
+    // Like scion-sdk: the data plane uses a new session only after it received data on it.
+    // Before, the first keepalive was sent one keepalive interval (10 s) after the handshake.
+    build(tunnel()).ensureConnected();
+    waitForKeepalives(1);
   }
 
   @Test
@@ -550,10 +560,10 @@ class SnapTunnelTest {
       tunnel.sendPacket(new byte[] {1});
       TestUtil.sleep(60); // the timer runs on real time
     }
-    assertEquals(0, mockSnapService.getKeepaliveCount());
+    assertEquals(1, mockSnapService.getKeepaliveCount()); // the one after the handshake
     // Once idle, keepalives start.
     now.addAndGet(TimeUnit.MILLISECONDS.toNanos(100));
-    waitForKeepalives(1);
+    waitForKeepalives(2);
   }
 
   @Test
@@ -778,18 +788,16 @@ class SnapTunnelTest {
   @Test
   void ensureConnected_underLoad_answersCookieReplyWithMac2() throws IOException {
     // Under load the data plane answers a handshake init without a valid mac2 with a cookie
-    // reply and drops it. The client must decrypt the cookie and resend the init with
+    // reply and drops it. The client must decrypt the cookie and send the next init with
     // mac2 = MAC(cookie, init[0:offsetof(mac2)]); otherwise the handshake times out.
     mockSnapService.setUnderLoad(true);
-    SnapTunnel tunnel = newTunnel();
+    SnapTunnel tunnel = build(fastTunnel());
 
-    long startNanos = System.nanoTime();
     tunnel.ensureConnected();
-    long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000;
 
     assertNotNull(tunnel.localTunnelAddress());
     assertEquals(1, mockSnapService.getCookieReplyCount());
-    assertTrue(elapsedMs < 2000, "expected an immediate retry, took " + elapsedMs + "ms");
+    assertEquals(2, mockSnapService.getHandshakeInitCount());
     assertEchoRoundTrip(tunnel, new byte[] {4, 2});
   }
 
@@ -826,6 +834,28 @@ class SnapTunnelTest {
     assertEquals(2, mockSnapService.getHandshakeInitCount());
     assertEquals(2, mockSnapService.getHandshakeCount());
     assertEchoRoundTrip(tunnel, new byte[] {4, 5, 6});
+  }
+
+  @Test
+  void ensureConnected_responseToPreviousInit_isAccepted() throws IOException {
+    // The response arrives after the retransmission. Like WireGuard, it is still accepted.
+    // Before, only a response to the latest init was accepted, so with a round trip longer than
+    // the retransmission time the handshake never completed.
+    mockSnapService.setHandshakeResponseDelayMillis(80);
+    SnapTunnel tunnel = build(fastTunnel());
+    tunnel.ensureConnected();
+    assertNotNull(tunnel.localTunnelAddress());
+    assertTrue(mockSnapService.getHandshakeInitCount() >= 2);
+  }
+
+  @Test
+  void ensureConnected_responseWithBadMac1_isIgnored() throws IOException {
+    mockSnapService.sendResponsesWithBadMac1(1);
+    SnapTunnel tunnel = build(fastTunnel());
+    tunnel.ensureConnected();
+    // Before, mac1 was not checked and the first response was accepted.
+    assertEquals(2, mockSnapService.getHandshakeInitCount());
+    assertEchoRoundTrip(tunnel, new byte[] {1, 2});
   }
 
   @Test
@@ -885,8 +915,8 @@ class SnapTunnelTest {
   @Test
   void rehandshake_underLoad_whileReceivePacketBlocks_answersCookieReply() throws Exception {
     // The cookie reply may be read by a receivePacket() blocked in another thread. It must be
-    // handed to the handshake, which then resends the init with mac2.
-    SnapTunnel tunnel = build(clockedTunnel());
+    // handed to the handshake, so that the next init carries mac2.
+    SnapTunnel tunnel = build(fastTunnel());
     tunnel.configureBlocking(true);
     tunnel.ensureConnected();
     ByteBuffer buffer = ByteBuffer.allocate(1024);
@@ -894,10 +924,7 @@ class SnapTunnelTest {
 
     mockSnapService.setUnderLoad(true);
     expireSession();
-    long startNanos = System.nanoTime();
     tunnel.ensureConnected();
-    long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000;
-    assertTrue(elapsedMs < 2000, "re-handshake took " + elapsedMs + "ms");
     assertEquals(1, mockSnapService.getCookieReplyCount());
     assertEquals(3, mockSnapService.getHandshakeInitCount());
     assertEquals(2, mockSnapService.getHandshakeCount());

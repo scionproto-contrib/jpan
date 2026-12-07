@@ -244,8 +244,7 @@ TODO Snap
 - Flaky builds: cache maven artifacts.
   [#328](https://github.com/scionproto-contrib/jpan/pull/328)
 - SNAP: code cleanup. A handshake response with an invalid assigned address now fails the
-  handshake with an `IOException` instead of `ScionRuntimeException`; SNAP HTTP clients
-  share one connection pool.
+  handshake with an `IOException` instead of `ScionRuntimeException`.
   [#329](https://github.com/scionproto-contrib/jpan/pull/329)
 - SNAP: split `SnapTunnel` into the handshake (`NoiseHandshake`), sessions (`SnapSession`) and
   the client identity (`SnapIdentity`).
@@ -328,6 +327,31 @@ TODO Snap
   - `close()` no longer waits for a running first handshake; it aborts it.
   - HTTP calls time out after `org.scion.controlPlane.timeoutMs`; docs and log messages fixed.
   [#348](https://github.com/scionproto-contrib/jpan/pull/348)
+- SNAP tunnel interop with the data plane (like scion-sdk):
+  - A keepalive is sent right after each handshake. The data plane uses a new session only after
+    it received data on it, so before, a receive-only channel got no packets for about 10 s.
+  - A handshake response to the previous init is accepted, so a round trip longer than the
+    retransmission time (5 s) no longer prevents the handshake.
+  - Handshake responses with an invalid mac1 are ignored before any X25519 work.
+  - Fixed a race that could cause a needless re-handshake 15 s after sending.
+  - Like scion-sdk, a cookie reply is only stored; the next init retransmission carries mac2.
+  - The mock data plane checks mac1 and the timestamp of handshake inits.
+  - Simpler handshake code: mac1 is computed over the built packet, fewer BLAKE2s helpers.
+  [#349](https://github.com/scionproto-contrib/jpan/pull/349)
+- SNAP control plane:
+  - The API key is only sent to an https (or loopback) authentication service, and HTTP redirects
+    are no longer followed. The SNAP token goes to an http endhost API only on loopback.
+  - In `auto` mode, a failed SNAP bootstrap no longer leaves a closed token source for the
+    fallback, and without SNAP data plane the local ISD-AS is that of the UDP border routers.
+  - With an API key but no discovery URL, the global discovery service is used, like scion-sdk.
+  - A missing snap-tun control address is a SNAP failure (in `auto` mode: fallback to UDP).
+  - A rejected API key (HTTP 401/403) is not retried every 5 s forever.
+  - Docs: no programming API in the README; identity registration and https rules corrected.
+  - The path service client uses the shared HTTP helper.
+  [#350](https://github.com/scionproto-contrib/jpan/pull/350)
+- SNAP simplifications: the replay window synchronizes itself; removed unused crypto constants
+  and helpers and the internal `BOOTSTRAP_SNAP` mode.
+  [#351](https://github.com/scionproto-contrib/jpan/pull/351)
 
 ## [0.8.2] - 2026-11-17
 

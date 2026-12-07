@@ -42,14 +42,12 @@ final class WireGuardPacket {
     return ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN).getInt();
   }
 
-  static byte[] buildHandshakeInit(
-      int senderIndex, byte[] noisePayload108, byte[] mac1, byte[] mac2) {
+  /** Builds a handshake init with mac1 and mac2 set to zeros. */
+  static byte[] buildHandshakeInit(int senderIndex, byte[] noisePayload108) {
     ByteBuffer out = ByteBuffer.allocate(HANDSHAKE_INIT_LEN).order(ByteOrder.LITTLE_ENDIAN);
     out.putInt(TYPE_HANDSHAKE_INIT);
     out.putInt(senderIndex);
     out.put(noisePayload108);
-    out.put(mac1);
-    out.put(mac2);
     return out.array();
   }
 

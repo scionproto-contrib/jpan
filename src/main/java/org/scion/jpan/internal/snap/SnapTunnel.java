@@ -162,14 +162,13 @@ final class SnapTunnel {
   // handed to the waiting handshake, data packets read by the handshake waiter are queued for
   // receivePacket().
   private boolean handshakePending;
-  private int handshakeIndex;
-  // The pending handshake init. A response is only handed over once it has been authenticated
-  // against it, so a forged response (anyone can send one with a matching index) can neither
-  // displace the real one nor fail the handshake.
+  // The pending handshake init, and the one it replaced (like WireGuard, a response to the previous
+  // init is still accepted, e.g. if it arrived just after the retransmission). A response is only
+  // handed over once it has been authenticated against its init, so a forged response (anyone can
+  // send one with a matching index) can neither displace the real one nor fail the handshake.
   private NoiseHandshake.Initiation handshakeInit;
+  private NoiseHandshake.Initiation previousHandshakeInit;
   private AuthenticatedResponse handshakeResult;
-  // Responses with a matching index that failed authentication during the current handshake.
-  private int unauthenticatedResponses;
   // A cookie reply to the pending handshake init, handed over like handshakeResult. Only the
   // handshake waiter decrypts it and resends the init.
   private WireGuardPacket.CookieReply handshakeCookieReply;
@@ -328,17 +327,6 @@ final class SnapTunnel {
   }
 
   /**
-   * Closes the tunnel for good after its session could not be re-established. Like {@link
-   * #close()}, this stops the keepalive timer and releases the channel, so that a concurrently
-   * blocked {@link #receivePacket} terminates; later calls throw a {@link ClosedChannelException}
-   * whose cause is {@code cause}.
-   */
-  private void closeForGood(SnapHandshakeException cause) {
-    closedCause = cause;
-    close();
-  }
-
-  /**
    * @throws ClosedChannelException if the tunnel has been closed; if it was closed for good, the
    *     cause is the handshake failure that closed it.
    */
@@ -375,7 +363,7 @@ final class SnapTunnel {
       throw closeByInterrupt();
     }
     if (!registered) {
-      ensureOpen(); // closed during the registration backoff
+      throw closedException(); // closed during the registration backoff
     }
   }
 
@@ -505,7 +493,9 @@ final class SnapTunnel {
             TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - rehandshakeStartNanos);
         if (e.isPermanent() || failingMillis >= rehandshakeBudgetMillis) {
           log.error("Cannot re-establish SNAP tunnel, closing it: {}", e.getMessage());
-          closeForGood(e);
+          // Later calls throw a ClosedChannelException whose cause is e.
+          closedCause = e;
+          close();
         }
       }
       throw e;
@@ -514,14 +504,10 @@ final class SnapTunnel {
 
   private void handshake() throws IOException {
     ensureIdentityRegistered();
-    synchronized (stateLock) {
-      unauthenticatedResponses = 0;
-    }
 
     long attemptDeadlineNanos =
         System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(rekeyAttemptTimeMillis);
     IOException lastSendError = null;
-    NoiseHandshake.Initiation state = null;
     try {
       for (int attempt = 1; ; attempt++) {
         // Like WireGuard, every retransmission is a fresh handshake initiation with a new sender
@@ -533,9 +519,9 @@ final class SnapTunnel {
           // out. Use it instead of discarding it.
           response = handshakeResult;
           if (response == null) {
-            // From now on, processIncoming() ignores responses to earlier inits.
+            // From now on, processIncoming() ignores responses to inits before the previous one.
             handshakePending = true;
-            handshakeIndex = next.localIndex;
+            previousHandshakeInit = handshakeInit;
             handshakeInit = next;
             handshakeCookieReply = null;
           }
@@ -544,9 +530,8 @@ final class SnapTunnel {
           completeHandshake(response);
           return;
         }
-        state = next;
         try {
-          sendToDataPlane(state.packet);
+          sendToDataPlane(next.packet);
           checkIPv4Bound();
         } catch (ClosedChannelException | SnapHandshakeException e) {
           throw e;
@@ -559,22 +544,14 @@ final class SnapTunnel {
             Math.min(
                 System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(rekeyTimeoutMillis),
                 attemptDeadlineNanos);
-        response = awaitHandshakeResponse(state, retransmitAtNanos);
+        response = awaitHandshakeResponse(next, retransmitAtNanos);
         if (response != null) {
           completeHandshake(response);
           return;
         }
         if (System.nanoTime() - attemptDeadlineNanos >= 0) {
-          int unauthenticated;
-          synchronized (stateLock) {
-            unauthenticated = unauthenticatedResponses;
-          }
-          String hint =
-              unauthenticated == 0
-                  ? ""
-                  : " (" + unauthenticated + " responses failed authentication: wrong key or PSK?)";
           throw new SnapHandshakeException(
-              "timed out waiting for SNAP handshake response after " + attempt + " attempts" + hint,
+              "timed out waiting for SNAP handshake response after " + attempt + " attempts",
               false,
               lastSendError);
         }
@@ -584,6 +561,7 @@ final class SnapTunnel {
       synchronized (stateLock) {
         handshakePending = false;
         handshakeInit = null;
+        previousHandshakeInit = null;
         handshakeResult = null;
         handshakeCookieReply = null;
       }
@@ -679,6 +657,13 @@ final class SnapTunnel {
     lastReceivedNanos = nanoClock.getAsLong();
     wantHandshake = false;
     log.info("SNAP tunnel established, assigned address: {}", localTunnelAddress);
+    // Like scion-sdk (wgx-proto): confirm the session at once. The data plane switches to a new
+    // session only when it receives data on it; until then it holds back packets for this client.
+    try {
+      sendToDataPlane(encrypt(new byte[0]));
+    } catch (IOException e) {
+      log.debug("Failed to send SNAP keepalive after handshake: {}", e.getMessage());
+    }
     startKeepaliveTimer();
   }
 
@@ -711,7 +696,7 @@ final class SnapTunnel {
    * rather than dropped.
    *
    * <p>If the data plane is under load, it answers the init with a cookie reply (read by either
-   * thread). The init is then resent once, with a mac2 computed from the cookie.
+   * thread). The cookie is stored for the mac2 of the next init.
    *
    * @param init the handshake init that was sent
    * @param deadlineNanos deadline in terms of {@link System#nanoTime()}
@@ -719,7 +704,6 @@ final class SnapTunnel {
    */
   private AuthenticatedResponse awaitHandshakeResponse(
       NoiseHandshake.Initiation init, long deadlineNanos) throws IOException {
-    boolean resentWithCookie = false;
     while (true) {
       WireGuardPacket.CookieReply cookieReply;
       synchronized (stateLock) {
@@ -729,20 +713,10 @@ final class SnapTunnel {
         cookieReply = handshakeCookieReply;
         handshakeCookieReply = null;
       }
-      // The data plane is under load and demands a valid mac2: resend this init once with the
-      // cookie. Further retries are left to the retransmissions, which use the stored cookie too.
-      if (cookieReply != null && consumeCookieReply(cookieReply, init.mac1) && !resentWithCookie) {
-        NoiseHandshake.setMac2(init.packet, validCookie());
-        resentWithCookie = true;
-        try {
-          sendToDataPlane(init.packet);
-          log.debug("Received SNAP cookie reply, resent handshake init with mac2");
-        } catch (ClosedChannelException e) {
-          throw e;
-        } catch (IOException e) {
-          // Transient, like a failed retransmission: the next retransmission tries again.
-          log.warn("Failed to resend SNAP handshake initiation: {}", e.getMessage());
-        }
+      // The data plane is under load and demands a valid mac2. Like wgx-proto, the cookie is only
+      // stored; the next retransmission carries the mac2.
+      if (cookieReply != null && consumeCookieReply(cookieReply, init.mac1)) {
+        log.debug("Received SNAP cookie reply");
         continue;
       }
       byte[] wg = readFromDataPlane(handshakeBuffer);
@@ -808,29 +782,28 @@ final class SnapTunnel {
     int type = WireGuardPacket.packetType(wg);
     if (type == WireGuardPacket.TYPE_HANDSHAKE_RESPONSE) {
       WireGuardPacket.HandshakeResponse response = WireGuardPacket.parseHandshakeResponse(wg);
+      // Like WireGuard, mac1 is checked before any X25519 operation.
+      if (response == null || !NoiseHandshake.hasValidMac1(wg, identity.staticPublic)) {
+        log.debug("SNAP receive: ignoring invalid handshake response");
+        return null;
+      }
       NoiseHandshake.Initiation init;
       synchronized (stateLock) {
-        if (response == null
-            || !handshakePending
-            || handshakeResult != null
-            || response.receiverIndex != handshakeIndex) {
-          log.debug("SNAP receive: ignoring unexpected handshake response");
-          return null;
-        }
-        init = handshakeInit;
+        init = handshakePending && handshakeResult == null ? initFor(response.receiverIndex) : null;
+      }
+      if (init == null) {
+        log.debug("SNAP receive: ignoring unexpected handshake response");
+        return null;
       }
       // Outside the lock: this is two X25519 operations.
       AuthenticatedResponse authenticated = authenticate(init, response);
       if (authenticated == null) {
         log.debug("SNAP receive: ignoring handshake response that failed authentication");
-        synchronized (stateLock) {
-          unauthenticatedResponses++;
-        }
         return null;
       }
       synchronized (stateLock) {
         // The handshake may have moved on to a new init (or ended) meanwhile.
-        if (!handshakePending || handshakeResult != null || handshakeInit != init) {
+        if (!handshakePending || handshakeResult != null || initFor(init.localIndex) != init) {
           log.debug("SNAP receive: ignoring outdated handshake response");
           return null;
         }
@@ -842,7 +815,7 @@ final class SnapTunnel {
     if (type == WireGuardPacket.TYPE_COOKIE_REPLY) {
       WireGuardPacket.CookieReply reply = WireGuardPacket.parseCookieReply(wg);
       synchronized (stateLock) {
-        if (reply != null && handshakePending && reply.receiverIndex == handshakeIndex) {
+        if (reply != null && handshakePending && reply.receiverIndex == handshakeInit.localIndex) {
           // A newer reply replaces one the waiter has not taken yet.
           handshakeCookieReply = reply;
         } else {
@@ -854,6 +827,17 @@ final class SnapTunnel {
       return null;
     }
     return decrypt(wg);
+  }
+
+  /** Called under stateLock. */
+  private NoiseHandshake.Initiation initFor(int receiverIndex) {
+    if (handshakeInit != null && handshakeInit.localIndex == receiverIndex) {
+      return handshakeInit;
+    }
+    if (previousHandshakeInit != null && previousHandshakeInit.localIndex == receiverIndex) {
+      return previousHandshakeInit;
+    }
+    return null;
   }
 
   private void enqueueReceived(byte[] scion) {
@@ -1040,15 +1024,20 @@ final class SnapTunnel {
   int sendPacket(byte[] scionPacket) throws IOException {
     ensureUsableSession();
     byte[] datagram = encrypt(scionPacket);
-    int sent = sendToDataPlane(datagram);
-    // Socket send buffer full: a blocking tunnel retries (like scion-sdk), a non-blocking one
-    // reports 0 (nothing sent), like DatagramChannel.
-    while (sent == 0 && blocking) {
-      awaitWritable();
+    // Set before sending: a reply may arrive (and clear it) before send() returns.
+    wantHandshake = true;
+    int sent;
+    try {
       sent = sendToDataPlane(datagram);
-    }
-    if (sent > 0 && scionPacket.length > 0) {
-      wantHandshake = true;
+      // Socket send buffer full: a blocking tunnel retries (like scion-sdk), a non-blocking one
+      // reports 0 (nothing sent), like DatagramChannel.
+      while (sent == 0 && blocking) {
+        awaitWritable();
+        sent = sendToDataPlane(datagram);
+      }
+    } catch (ClosedChannelException e) {
+      // The tunnel may have been closed for good concurrently, see receivePacket().
+      throw closedCause != null ? closedException() : e;
     }
     // The channel is non-blocking, so send() is all-or-nothing: either the whole encrypted
     // datagram went out or none of it did (sent == 0). Report the SCION-level byte count, since
