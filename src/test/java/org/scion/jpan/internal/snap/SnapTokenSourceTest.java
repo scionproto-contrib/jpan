@@ -112,10 +112,50 @@ class SnapTokenSourceTest {
       aa.failNextRequests(2);
       SnapTokenSource source = SnapTokenSource.fromApiKey(KEY, aa.getBaseUrl(), initial, 100);
       try {
-        TestUtil.waitFor(() -> aa.getIssuedTokenCount() >= 2, 5000, "renewal");
+        // Not aa.getIssuedTokenCount(): the AA service counts a token before the source has it, and
+        // getToken() does not wait for a renewal while the current token is valid.
+        TestUtil.waitFor(() -> !initial.equals(source.getToken()), 5000, "renewal");
+        assertTrue(aa.getIssuedTokenCount() >= 2);
         String renewed = source.getToken();
-        assertNotEquals(initial, renewed);
         assertFalse(MockSnapApiTokenService.isExpiredJwt(renewed));
+      } finally {
+        source.close();
+      }
+    }
+  }
+
+  @Test
+  void expiredTokens_areNotRenewedInATightLoop() throws IOException {
+    // Every token is already expired when it is issued (lifetime 0, e.g. clock skew).
+    try (MockSnapApiTokenService aa = MockSnapApiTokenService.startWithJwt(0)) {
+      String initial = AAClient.fetch(KEY, aa.getBaseUrl()).snapToken;
+      SnapTokenSource source = SnapTokenSource.fromApiKey(KEY, aa.getBaseUrl(), initial, 100);
+      try {
+        TestUtil.sleep(1000);
+        int issued = aa.getIssuedTokenCount();
+        // About one renewal per retry delay (100 ms), not one per round trip.
+        assertTrue(issued >= 3, "expected retries, got " + issued);
+        assertTrue(issued <= 20, "renewing in a tight loop: " + issued + " tokens in 1 s");
+      } finally {
+        source.close();
+      }
+    }
+  }
+
+  @Test
+  void getToken_validToken_doesNotWaitForRenewal() throws IOException {
+    try (MockSnapApiTokenService aa = MockSnapApiTokenService.startWithJwt(3)) {
+      String initial = AAClient.fetch(KEY, aa.getBaseUrl()).snapToken;
+      // The background renewal (after ~1.5 s) hangs in a slow AA service.
+      aa.setResponseDelayMillis(3000);
+      SnapTokenSource source = SnapTokenSource.fromApiKey(KEY, aa.getBaseUrl(), initial);
+      try {
+        TestUtil.waitFor(() -> aa.getRequestCount() >= 2, 5000, "background renewal");
+
+        long start = System.nanoTime();
+        assertEquals(initial, source.getToken());
+        long millis = (System.nanoTime() - start) / 1_000_000;
+        assertTrue(millis < 500, "getToken() waited " + millis + " ms for the renewal");
       } finally {
         source.close();
       }

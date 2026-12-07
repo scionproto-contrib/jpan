@@ -52,6 +52,10 @@ final class SnapIdentity {
   // PSK share from the last registration; null until registered. Replaced after a token renewal,
   // see onTokenRenewed().
   private volatile byte[] presharedKey;
+  // Whether the token was renewed since the last successful registration, i.e. the registration
+  // should be repeated with the new token: a re-registration failed, or the token was renewed
+  // while the first registration was in progress. See ensureRegistered().
+  private volatile boolean registrationStale;
 
   /**
    * @param controlClient the client for registering the identity; {@code null} if there is none.
@@ -84,6 +88,10 @@ final class SnapIdentity {
    * Registers the identity if it is not registered yet. Like the Rust client, every failure is
    * retried with exponential backoff. Concurrent callers (other tunnels) wait until it is done.
    *
+   * <p>If the identity is registered, but the registration is stale (see {@link #onTokenRenewed}),
+   * it is re-registered once, without backoff. If that fails, the current PSK is kept and the next
+   * call tries again.
+   *
    * @param cancel ends the backoff between attempts as soon as it is counted down
    * @return {@code true} if registered, {@code false} if {@code cancel} was counted down first.
    * @throws SnapHandshakeException if the registration failed {@code REGISTRATION_MAX_ATTEMPTS}
@@ -92,16 +100,23 @@ final class SnapIdentity {
    */
   synchronized boolean ensureRegistered(CountDownLatch cancel)
       throws SnapHandshakeException, InterruptedException {
-    if (presharedKey != null) {
+    if (controlClient == null) {
+      if (presharedKey == null) {
+        presharedKey = new byte[32];
+      }
       return true;
     }
-    if (controlClient == null) {
-      presharedKey = new byte[32];
+    if (presharedKey != null) {
+      if (registrationStale) {
+        reRegister("stale registration");
+      }
       return true;
     }
     long delayMillis = registrationMinDelayMillis;
     for (int attempt = 1; ; attempt++) {
       try {
+        // A token renewal during the call marks the registration stale again.
+        registrationStale = false;
         presharedKey = controlClient.registerSnapTunIdentity(staticPublic);
         log.debug("Registered identity");
         return true;
@@ -138,21 +153,41 @@ final class SnapIdentity {
    * (unchanged) static identity with the new token so that the registration on the SNAP control
    * plane stays valid.
    *
+   * <p>If that fails, or if the first registration is still in progress (it may use the old token),
+   * the registration is marked stale and {@link #ensureRegistered}, which runs before every
+   * handshake, repeats it.
+   *
    * <p>This deliberately does not take the lock of this object: {@link #ensureRegistered} may hold
    * it during a whole backoff and must not delay (or be delayed by) the token source's thread. Only
-   * the PSK changes, and it is replaced atomically. Renewal listeners are called sequentially on
-   * one thread, and the first registration happens only once, so a plain write of the volatile
-   * field suffices here.
+   * the PSK changes, and it is replaced atomically. If this races with a re-registration in {@link
+   * #ensureRegistered}, the worst case is one registration too many.
    */
   private void onTokenRenewed() {
-    if (presharedKey == null || closed) {
+    if (closed) {
       return;
     }
+    if (presharedKey == null) {
+      // Not registered yet, or the first registration is in progress with the old token.
+      registrationStale = true;
+      return;
+    }
+    reRegister("token renewal");
+  }
+
+  /** Registers again with the current token; on failure, marks the registration stale. */
+  private void reRegister(String reason) {
+    registrationStale = false;
     try {
       presharedKey = controlClient.registerSnapTunIdentity(staticPublic);
-      log.debug("Re-registered identity after token renewal");
+      log.debug("Re-registered identity after {}", reason);
     } catch (RuntimeException e) {
-      log.warn("Re-registering identity after token renewal failed: {}", e.toString());
+      registrationStale = true;
+      log.warn("Re-registering identity after {} failed: {}", reason, e.toString());
     }
+  }
+
+  /** For testing. */
+  boolean isRegistrationStale() {
+    return registrationStale;
   }
 }

@@ -69,6 +69,16 @@ public class MockSnapApiTokenService implements AutoCloseable {
     return httpServer.lastToken;
   }
 
+  /** Number of requests received so far, including failed and delayed ones. */
+  public int getRequestCount() {
+    return httpServer.requestCount.get();
+  }
+
+  /** Delays every response by {@code millis}, e.g. to simulate a slow AA service. */
+  public void setResponseDelayMillis(long millis) {
+    httpServer.responseDelayMillis = millis;
+  }
+
   /** Lets the next {@code n} requests fail with an internal error. */
   public void failNextRequests(int n) {
     httpServer.failCount.set(n);
@@ -115,6 +125,8 @@ public class MockSnapApiTokenService implements AutoCloseable {
     private final int jwtLifetimeSeconds;
     private final AtomicInteger issuedCount = new AtomicInteger();
     private final AtomicInteger failCount = new AtomicInteger();
+    private final AtomicInteger requestCount = new AtomicInteger();
+    private volatile long responseDelayMillis;
     private volatile String lastToken;
 
     AaAuthServer(int port, String discoveryUrl, int jwtLifetimeSeconds) throws IOException {
@@ -129,6 +141,10 @@ public class MockSnapApiTokenService implements AutoCloseable {
       if (!session.getUri().endsWith("/AuthenticateByKey")) {
         return newFixedLengthResponse(
             Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Unknown endpoint: " + session.getUri());
+      }
+      requestCount.incrementAndGet();
+      if (responseDelayMillis > 0) {
+        TestUtil.sleep((int) responseDelayMillis);
       }
       if (failCount.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
         return newFixedLengthResponse(

@@ -317,6 +317,15 @@ TODO Snap
   from the socket are no longer stuck until the next datagram arrives in `ScionDatagramSocket`
   and `ScmpSenderAsync`, whose selectors did not see them.
   [#346](https://github.com/scionproto-contrib/jpan/pull/346)
+- SNAP token renewal:
+  - Tokens that are already expired when issued (e.g. clock skew) no longer cause renewals in a
+    tight loop; the next renewal waits at least the retry delay.
+  - The AA service is called without holding the token source's lock: `getToken()` no longer waits
+    for a background renewal while the current token is valid.
+  - If re-registering the SNAP tunnel identity after a token renewal fails, or the token is renewed
+    while the first registration is in progress, the registration is repeated before the next
+    handshake. Before, it was not repeated until the next token renewal.
+  [#347](https://github.com/scionproto-contrib/jpan/pull/347)
 
 ## [0.8.2] - 2026-11-17
 
