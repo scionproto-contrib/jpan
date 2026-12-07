@@ -17,11 +17,20 @@ package org.scion.jpan.internal.snap;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.bouncycastle.crypto.params.X25519PrivateKeyParameters;
 import org.junit.jupiter.api.Test;
 
@@ -75,5 +84,45 @@ class NoiseHandshakeTest {
 
   private static byte[] mac2(byte[] initPacket) {
     return Arrays.copyOfRange(initPacket, MAC2_OFFSET, WireGuardPacket.HANDSHAKE_INIT_LEN);
+  }
+
+  @Test
+  void timestamps_areStrictlyIncreasing_acrossThreads() throws Exception {
+    // All tunnels of a service share one static key; the data plane rejects an initiation whose
+    // timestamp is not later than the last one for that key.
+    int threads = 4;
+    int perThread = 10_000;
+    ExecutorService pool = Executors.newFixedThreadPool(threads);
+    try {
+      List<Future<long[]>> futures = new ArrayList<>();
+      for (int t = 0; t < threads; t++) {
+        futures.add(
+            pool.submit(
+                () -> {
+                  long[] stamps = new long[perThread];
+                  for (int i = 0; i < perThread; i++) {
+                    stamps[i] = NoiseHandshake.nextTimestampNanos();
+                  }
+                  return stamps;
+                }));
+      }
+      Set<Long> all = new HashSet<>();
+      for (Future<long[]> f : futures) {
+        long[] stamps = f.get(10, TimeUnit.SECONDS);
+        for (int i = 1; i < stamps.length; i++) {
+          assertTrue(stamps[i] > stamps[i - 1]);
+        }
+        for (long stamp : stamps) {
+          assertTrue(all.add(stamp), "duplicate timestamp");
+        }
+      }
+    } finally {
+      pool.shutdownNow();
+    }
+    // Close to the wall clock.
+    long diffMillis =
+        TimeUnit.NANOSECONDS.toMillis(NoiseHandshake.nextTimestampNanos())
+            - System.currentTimeMillis();
+    assertTrue(Math.abs(diffMillis) < 5000, "diff=" + diffMillis);
   }
 }

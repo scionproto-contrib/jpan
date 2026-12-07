@@ -175,8 +175,7 @@ TODO
 - TODO Distinguish border routers by ISD (non-unique interface IDs)
 - TODO What is up with path-services not being listed in SNAP discovery service
 
-Two JPAN bugs found along the way:
-- receive() with SNAP: ScionDatagramChannel.receive() throws No router found with interface ID … for any UDP packet that arrives over an inter-AS path. AbstractScionChannel.getFirstHopAddress() looks for a local border router, and SNAP mode has none. This is still the case on your master branch.
+JPAN bug found along the way:
 - Source port 0: ScionHeaderParser.validateUDP drops packets with UDP source port 0. scionproto sends the SVC request to port 0 and the CS swaps the ports in its reply, so I send the request to port 30252 instead.
 
 JPAN also can't send to SVC addresses (the address type is hard-coded to 0), so the demo patches that header field just before sending.
@@ -188,13 +187,6 @@ TODO
 
 
 TODO Snap 
-   - From the scion-sdk, AuthenticateByKeyResponse.Metadata:
-     URL of the endhost API discovery service scoped to the authenticated user.
-     When present and non-empty, the client should use this URL to discover
-     authorised endhost APIs instead of the global discovery service at
-     https://discovery.scion.anapaya.net.
-
-   - FIRST check result.endhostApiDiscoveryUrl, otherwise try default.
    - fix BR sorting by ISD, that may explain flaky results (contacting wrong BR interface)...
    - TODO Implement CS-grouping for fallback. E.g. only return one group from bootstrapper?
    - -> Problem in getFirstHop() on a server:
@@ -249,7 +241,7 @@ TODO Snap
 - Flaky tests: mock path and bootstrap servers used fixed ports in the OS's ephemeral port range
   and could fail with `BindException` when an outgoing connection used the same port.
   [#327](https://github.com/scionproto-contrib/jpan/pull/327)
-- Flaky builds: cahce maven artifacts.
+- Flaky builds: cache maven artifacts.
   [#328](https://github.com/scionproto-contrib/jpan/pull/328)
 - SNAP: code cleanup. A handshake response with an invalid assigned address now fails the
   handshake with an `IOException` instead of `ScionRuntimeException`; SNAP HTTP clients
@@ -326,6 +318,23 @@ TODO Snap
     while the first registration is in progress, the registration is repeated before the next
     handshake. Before, it was not repeated until the next token renewal.
   [#347](https://github.com/scionproto-contrib/jpan/pull/347)
+- SNAP review follow-ups:
+  - `send()` and `write()` return 0 when the (non-blocking) socket buffer is full, as
+    `DatagramChannel` does. Before, `send()` returned a negative number and `write()` threw. In
+    blocking mode, SNAP now waits until the socket is writable.
+  - Handshake initiations use strictly increasing TAI64N timestamps with nanosecond resolution.
+    Before, two initiations in the same millisecond (e.g. two channels) could be rejected.
+  - The first SNAP handshake happens when the channel is bound or connected, not on the first send
+    or receive.
+  - Dead-peer detection like scion-sdk: if data was sent but nothing was received for 15 seconds,
+    the tunnel re-handshakes.
+  - In `auto` underlay mode, a failure of SNAP authentication or discovery falls back to the other
+    bootstrap methods instead of failing.
+  - A tunnel waiting for another tunnel's identity registration stops waiting when it is closed.
+  - HTTP control-plane calls are limited by `org.scion.controlPlane.timeoutMs`; the path service
+    client uses the shared HTTP client.
+  - Documentation fixes (bootstrap order, token use, SNAP docs) and clearer log/error messages.
+  [#348](https://github.com/scionproto-contrib/jpan/pull/348)
 
 ## [0.8.2] - 2026-11-17
 

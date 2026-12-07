@@ -130,15 +130,13 @@ public class PathServiceRpc {
         return;
       }
       LOG.info("Bootstrapping with path service: {}", address);
-      httpClient = new OkHttpClient();
+      httpClient = ProtoHttp.newClient();
     }
 
     void close() {
-      if (httpClient != null) {
-        httpClient.dispatcher().cancelAll();
-        httpClient.connectionPool().evictAll();
-        httpClient = null;
-      }
+      // The dispatcher and connection pool are shared (ProtoHttp), so they are not cancelled or
+      // evicted here.
+      httpClient = null;
     }
   }
 }

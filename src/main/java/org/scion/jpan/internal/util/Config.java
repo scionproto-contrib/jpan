@@ -54,7 +54,8 @@ public class Config {
       case "auto":
         return UnderlayMode.AUTO;
       default:
-        throw new UnsupportedOperationException(m);
+        throw new UnsupportedOperationException(
+            "Unknown underlay mode for " + PROPERTY_UNDERLAY_MODE + ": \"" + m + "\"");
     }
   }
 

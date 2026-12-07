@@ -67,6 +67,34 @@ class SnapScionDatagramChannelTest {
   }
 
   @Test
+  void bind_performsHandshake() throws Exception {
+    try (MockNetwork2 nw = MockNetwork2.startSnap(MockNetwork2.Topology.TINY4B, "ASff00_0_112")) {
+      ScionService service = Scion.defaultService();
+      try (ScionDatagramChannel channel =
+          ScionDatagramChannel.newBuilder().service(service).open()) {
+        assertEquals(0, nw.getSnapService().getHandshakeCount());
+        channel.bind(null);
+        // Before, the first handshake happened with the first send or receive.
+        assertEquals(1, nw.getSnapService().getHandshakeCount());
+        assertNotNull(channel.getOverrideSourceAddress());
+      }
+    }
+  }
+
+  @Test
+  void connect_performsHandshake() throws Exception {
+    try (MockNetwork2 nw = MockNetwork2.startSnap(MockNetwork2.Topology.TINY4B, "ASff00_0_112")) {
+      ScionService service = Scion.defaultService();
+      Path path = service.getPaths(DST_IA, DST_ADDRESS).get(0);
+      try (ScionDatagramChannel channel =
+          ScionDatagramChannel.newBuilder().service(service).open()) {
+        channel.connect(path);
+        assertEquals(1, nw.getSnapService().getHandshakeCount());
+      }
+    }
+  }
+
+  @Test
   void send_withApiKey_isEchoed() throws Exception {
     try (MockNetwork2 nw = MockNetwork2.startSnap(MockNetwork2.Topology.TINY4B, "ASff00_0_112");
         MockSnapApiTokenService aaService = MockSnapApiTokenService.start();

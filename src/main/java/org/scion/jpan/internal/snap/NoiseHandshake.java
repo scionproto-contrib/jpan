@@ -21,6 +21,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import org.bouncycastle.crypto.InvalidCipherTextException;
 import org.bouncycastle.crypto.digests.Blake2sDigest;
 import org.bouncycastle.crypto.macs.HMac;
@@ -32,8 +33,8 @@ import org.bouncycastle.crypto.params.X25519PublicKeyParameters;
 
 /**
  * The initiator side of the SNAP-specific WireGuard (Noise IK) handshake from ana-gotatun, plus the
- * WireGuard cryptographic primitives. Stateless: no I/O, no clock and no mutable fields, so every
- * step can be tested in isolation.
+ * WireGuard cryptographic primitives. No I/O and no mutable state, except for the timestamp source
+ * of handshake initiations (see {@link #tai64nStamp()}), so every step can be tested in isolation.
  */
 final class NoiseHandshake {
 
@@ -304,11 +305,32 @@ final class NoiseHandshake {
     return cipher;
   }
 
+  // Like scion-sdk's TimeStamper (wgx-proto): the wall clock is read once, later timestamps are
+  // derived from the monotonic clock, so a step of the wall clock cannot make them go backwards.
+  private static final long WALL_CLOCK_AT_START_NANOS =
+      TimeUnit.MILLISECONDS.toNanos(System.currentTimeMillis());
+  private static final long NANO_TIME_AT_START = System.nanoTime();
+  // The last timestamp (nanoseconds since the epoch) that was issued.
+  private static final AtomicLong LAST_STAMP_NANOS = new AtomicLong();
+
+  /**
+   * @return the time since the epoch in nanoseconds for a handshake initiation, strictly greater
+   *     than any earlier one of this JVM.
+   */
+  static long nextTimestampNanos() {
+    long now = WALL_CLOCK_AT_START_NANOS + (System.nanoTime() - NANO_TIME_AT_START);
+    // The data plane rejects an initiation whose timestamp is not later than the last one it saw
+    // for the same static key. All tunnels of a service share that key and may handshake at the
+    // same time, so the timestamps are strictly increasing.
+    return LAST_STAMP_NANOS.updateAndGet(last -> Math.max(now, last + 1));
+  }
+
+  /** The TAI64N timestamp of a handshake initiation, see {@link #nextTimestampNanos()}. */
   private static byte[] tai64nStamp() {
     final long tai64Base = (1L << 62) + 37;
-    long nowMillis = System.currentTimeMillis();
-    long secs = Math.floorDiv(nowMillis, 1000L);
-    long nanos = Math.floorMod(nowMillis, 1000L) * 1_000_000L;
+    long stampNanos = nextTimestampNanos();
+    long secs = Math.floorDiv(stampNanos, 1_000_000_000L);
+    long nanos = Math.floorMod(stampNanos, 1_000_000_000L);
     ByteBuffer out = ByteBuffer.allocate(12).order(ByteOrder.BIG_ENDIAN);
     out.putLong(secs + tai64Base);
     out.putInt((int) nanos);

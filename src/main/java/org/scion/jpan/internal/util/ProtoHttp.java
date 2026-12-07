@@ -15,6 +15,7 @@
 package org.scion.jpan.internal.util;
 
 import java.io.IOException;
+import java.util.concurrent.TimeUnit;
 import okhttp3.ConnectionPool;
 import okhttp3.Dispatcher;
 import okhttp3.OkHttpClient;
@@ -46,7 +47,11 @@ public final class ProtoHttp {
    * @return a builder for a client that uses the shared connection pool and dispatcher.
    */
   public static OkHttpClient.Builder newClientBuilder() {
-    return new OkHttpClient.Builder().connectionPool(CONNECTION_POOL).dispatcher(DISPATCHER);
+    // OkHttp has no overall call timeout by default; a stalled server would block forever.
+    return new OkHttpClient.Builder()
+        .connectionPool(CONNECTION_POOL)
+        .dispatcher(DISPATCHER)
+        .callTimeout(Config.getControlPlaneTimeoutMs(), TimeUnit.MILLISECONDS);
   }
 
   /**

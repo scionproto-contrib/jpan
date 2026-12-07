@@ -350,10 +350,15 @@ or specifying a local topology file or a topology server address.
 The requestMethod `Scion.defaultService()` (internally called by `ScionDatagramChannel.open()`) will 
 attempt to get network information in the following order until it succeeds:
 - For debugging: Check for local topology file (if file name is provided)
+- If the underlay mode is `snap` or `auto`: SNAP bootstrap, if an API key, or a SNAP token together
+  with an endhost API or endhost API discovery service, is provided. This uses the SNAP
+  authentication service and endhost API discovery, see
+  [SNAP](#snap----warning-support-is-experimental-api-is-not-stable). In `auto` mode, a failure
+  here falls back to the following methods.
+- Check for path service (new endhost API, if address is provided)
 - For debugging: Check for bootstrap server address (if address is provided)
 - For debugging: Check for DNS records in non-default DNS server (if DNS server name is provided)
-- Check for path service (new endhost API) 
-- Check for to daemon
+- Check for daemon
 - Check search domain (as given in `/etc/resolv.conf`) for topology server:
   - Detect search domains
     - Use default OS search domain (e.g. as given in `/etc/resolv.conf`)
@@ -422,7 +427,15 @@ otherwise UDP), and only if JPAN bootstraps via an endhost API. SNAP requires a 
   SCION_SNAP_AUTH_KEY=<your API key>
   ```
 - or an explicit token, together with an endhost API (`SCION_BOOTSTRAP_PATH_SERVICE`) or an endhost
-  API discovery service (`SCION_SNAP_PS_DISCOVERY`). The token is not renewed.
+  API discovery service (`SCION_SNAP_PS_DISCOVERY`). The token is not renewed. The token can also
+  be set in code with `ScionService.Builder.snapApiToken(String)`, which takes precedence over the
+  configured token and API key.
+
+In `snap` mode, a failure of SNAP authentication or discovery is an error. In `auto` mode, JPAN
+logs a warning and bootstraps without SNAP (UDP underlay).
+
+A channel performs the tunnel handshake with the SNAP data plane when it is bound or connected
+(explicitly, or implicitly by the first `send()`/`receive()`).
 
 The SNAP control plane, which provides the address and key of the data plane, is advertised by the
 endhost API, unless it is set explicitly. It must use https; plain http is only accepted for
@@ -448,7 +461,7 @@ For the design, see [doc/SnapArchitecture.md](doc/SnapArchitecture.md) and
 
 | Option                                                                                                               | Java property                       | Environment variable              | Default value      |
 |----------------------------------------------------------------------------------------------------------------------|-------------------------------------|-----------------------------------|--------------------|
-| Timeout for daemon / control service (milliseconds).                                                                 | `org.scion.controlPlane.timeoutMs`  | `SCION_CONTROL_PLANE_TIMEOUT_MS`  |                    |
+| Timeout for daemon / control service (milliseconds).                                                                 | `org.scion.controlPlane.timeoutMs`  | `SCION_CONTROL_PLANE_TIMEOUT_MS`  | 10000              |
 | Location of `hosts` file. Multiple location can be specified separated by `;`.                                       | `org.scion.hostsFiles`              | `SCION_HOSTS_FILES`               | `/etc/scion/hosts` |
 | Path expiry margin. Before sending a packet a new path is requested if the path is about to expire within X seconds. | `org.scion.pathExpiryMargin`        | `SCION_PATH_EXPIRY_MARGIN`        | `10`               |
 | Path polling interval. Interval at which a client may poll for new paths for connected channels or sockets.          | `org.scion.pathPollIntervalSec`     | `SCION_PATH_POLL_INTERVAL_SEC`    | `60`               |

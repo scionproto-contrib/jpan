@@ -542,16 +542,49 @@ class SnapTunnelTest {
 
   @Test
   void keepalive_notSentWhileTrafficFlows() throws IOException {
-    SnapTunnel tunnel = build(tunnel().keepaliveInterval(300));
+    SnapTunnel tunnel = build(clockedTunnel().keepaliveInterval(50));
     tunnel.ensureConnected();
     // Sending more often than the keepalive interval resets the idle timer every time.
-    for (int i = 0; i < 15; i++) {
+    for (int i = 0; i < 5; i++) {
+      now.addAndGet(TimeUnit.MILLISECONDS.toNanos(30));
       tunnel.sendPacket(new byte[] {1});
-      TestUtil.sleep(50);
+      TestUtil.sleep(60); // the timer runs on real time
     }
     assertEquals(0, mockSnapService.getKeepaliveCount());
     // Once idle, keepalives start.
+    now.addAndGet(TimeUnit.MILLISECONDS.toNanos(100));
     waitForKeepalives(1);
+  }
+
+  @Test
+  void deadPeer_dataSentWithoutReply_triggersOneRehandshake() throws IOException {
+    // Like scion-sdk: data sent, but nothing received for KEEPALIVE + REKEY_TIMEOUT (15 s).
+    SnapTunnel tunnel = build(clockedTunnel().keepaliveInterval(50));
+    tunnel.ensureConnected();
+    assertEquals(1, mockSnapService.getHandshakeCount());
+    now.addAndGet(TimeUnit.MILLISECONDS.toNanos(1));
+    tunnel.sendPacket(new byte[] {1}); // the echo is never read
+    now.addAndGet(SnapTunnel.DEAD_PEER_TIMEOUT_NANOS);
+
+    // Before, the session was only renewed after REKEY_AFTER (120 s).
+    awaitRenewalByTimer(tunnel);
+
+    // Only once: nothing was sent since.
+    now.addAndGet(SnapTunnel.DEAD_PEER_TIMEOUT_NANOS);
+    TestUtil.sleep(300);
+    assertEquals(2, mockSnapService.getHandshakeCount());
+  }
+
+  @Test
+  void deadPeer_replyReceived_noRehandshake() throws IOException {
+    SnapTunnel tunnel = build(clockedTunnel().keepaliveInterval(50));
+    tunnel.ensureConnected();
+    now.addAndGet(TimeUnit.MILLISECONDS.toNanos(1));
+    tunnel.sendPacket(new byte[] {1});
+    assertNotNull(receive(tunnel));
+    now.addAndGet(SnapTunnel.DEAD_PEER_TIMEOUT_NANOS);
+    TestUtil.sleep(300);
+    assertEquals(1, mockSnapService.getHandshakeCount());
   }
 
   @Test

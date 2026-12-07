@@ -17,6 +17,7 @@ package org.scion.jpan.api;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import java.io.IOException;
 import java.net.ServerSocket;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -27,6 +28,7 @@ import org.scion.jpan.ScionDatagramChannel;
 import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.ScionService;
 import org.scion.jpan.testutil.MockNetwork2;
+import org.scion.jpan.testutil.MockSnapApiTokenService;
 
 /**
  * Covers {@code org.scion.underlay.mode=auto}: SNAP should be used opportunistically, but a missing
@@ -44,6 +46,8 @@ class ScionServiceSnapAutoFallbackTest {
     Scion.closeDefault();
     System.clearProperty(Constants.PROPERTY_UNDERLAY_MODE);
     System.clearProperty(Constants.PROPERTY_SNAP_CONTROL_PLANE);
+    System.clearProperty(Constants.PROPERTY_SNAP_AUTH_SERVICE);
+    System.clearProperty(Constants.PROPERTY_SNAP_AUTH_KEY);
   }
 
   @Test
@@ -85,6 +89,37 @@ class ScionServiceSnapAutoFallbackTest {
         assertNull(channel.getOverrideSourceAddress());
       }
     }
+  }
+
+  @Test
+  void autoMode_snapAuthServiceUnreachable_fallsBackToOtherBootstrap() throws Exception {
+    try (MockNetwork2 nw = MockNetwork2.startPS(MockNetwork2.Topology.TINY4B, "ASff00_0_112")) {
+      System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "auto");
+      setUnreachableAuthService();
+
+      // Before, the AA failure made service creation throw, also in "auto" mode.
+      ScionService service = Scion.defaultService();
+      assertNull(PackageVisibilityHelper.getSnapDataPlaneAddress(service));
+    }
+  }
+
+  @Test
+  void snapMode_snapAuthServiceUnreachable_stillThrows() throws Exception {
+    try (MockNetwork2 nw = MockNetwork2.startPS(MockNetwork2.Topology.TINY4B, "ASff00_0_112")) {
+      System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap");
+      setUnreachableAuthService();
+
+      assertThrows(ScionRuntimeException.class, Scion::defaultService);
+    }
+  }
+
+  private static void setUnreachableAuthService() throws IOException {
+    int deadPort;
+    try (ServerSocket socket = new ServerSocket(0)) {
+      deadPort = socket.getLocalPort();
+    }
+    System.setProperty(Constants.PROPERTY_SNAP_AUTH_SERVICE, "http://127.0.0.1:" + deadPort);
+    System.setProperty(Constants.PROPERTY_SNAP_AUTH_KEY, MockSnapApiTokenService.API_KEY);
   }
 
   @Test

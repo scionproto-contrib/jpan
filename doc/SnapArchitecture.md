@@ -2,7 +2,7 @@
 
 SNAP tunnels SCION traffic through an encrypted UDP tunnel to a SNAP data plane. This document
 describes the services involved and how JPAN bootstraps. The client-side tunnel is described in
-`SnapChannelAbstraction.md`.
+[SnapChannelAbstraction.md](SnapChannelAbstraction.md).
 
 ## Services
 
@@ -18,8 +18,10 @@ describes the services involved and how JPAN bootstraps. The client-side tunnel 
 Each variable has a matching Java property, see `Constants`. The underlay mode
 (`SCION_UNDERLAY_MODE`: `udp`, `snap` or `auto`) decides whether SNAP is used.
 
-All HTTP services are called with `Authorization: Bearer <token>`. The endhost API receives the
-token only over https. The SNAP control and snap-tun control services must use https (plain http
+The SNAP token is sent as `Authorization: Bearer <token>` to the endhost API (`ListUnderlays`,
+`ListSegments`), the SNAP control service and the snap-tun control service. The AA (which
+authenticates with the API key in the request) and the endhost API discovery service get no token.
+The endhost API receives the token only over https. The SNAP control and snap-tun control services must use https (plain http
 is accepted only for loopback addresses, e.g. for tests); their addresses may come from an
 unauthenticated endhost API response.
 

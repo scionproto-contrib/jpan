@@ -75,10 +75,10 @@ public final class Constants {
   // TODO change to "auto" once SNAP is matured.
   public static final String DEFAULT_UNDERLAY_MODE = "udp";
 
-  /** Optional explicit SNAP control-plane endpoint (host:port). */
+  /** Optional explicit SNAP control-plane endpoint (host:port or URL). */
   public static final String PROPERTY_SNAP_CONTROL_PLANE = "org.scion.snap.controlPlane";
 
-  /** Optional explicit SNAP control-plane endpoint (host:port). */
+  /** Optional explicit SNAP control-plane endpoint (host:port or URL). */
   public static final String ENV_SNAP_CONTROL_PLANE = "SCION_SNAP_CONTROL_PLANE";
 
   /**

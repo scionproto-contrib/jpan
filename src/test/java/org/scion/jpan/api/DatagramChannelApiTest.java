@@ -679,6 +679,24 @@ class DatagramChannelApiTest {
   }
 
   @Test
+  void send_socketBufferFull_returnsZeroAndKeepsSourceBuffer() throws IOException {
+    // Like DatagramChannel: if the (non-blocking) socket cannot take the datagram, nothing is sent.
+    ByteBuffer buf = ByteBuffer.wrap("Hello".getBytes());
+    try (MockDatagramChannel mock = MockDatagramChannel.open();
+        ScionDatagramChannel channel = ScionDatagramChannel.open(Scion.defaultService(), mock)) {
+      mock.setSendCallback((buffer, address) -> 0);
+      // Before, this returned a negative number (0 minus the header size).
+      assertEquals(0, channel.send(buf, dummyAddress));
+      assertEquals(0, buf.position());
+
+      channel.connect(dummyAddress);
+      // Before, this threw "Failed to send all data."
+      assertEquals(0, channel.write(buf));
+      assertEquals(0, buf.position());
+    }
+  }
+
+  @Test
   void setOption_TrafficClass() throws IOException {
     ByteBuffer buf = ByteBuffer.wrap("Hello".getBytes());
     try (MockDatagramChannel mock = MockDatagramChannel.open();
