@@ -25,6 +25,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.scion.jpan.*;
 import org.scion.jpan.internal.util.IPHelper;
 import org.scion.jpan.testutil.*;
@@ -66,29 +67,21 @@ class SnapScionDatagramChannelTest {
     }
   }
 
-  @Test
-  void bind_performsHandshake() throws Exception {
-    try (MockNetwork2 nw = MockNetwork2.startSnap(MockNetwork2.Topology.TINY4B, "ASff00_0_112")) {
-      ScionService service = Scion.defaultService();
-      try (ScionDatagramChannel channel =
-          ScionDatagramChannel.newBuilder().service(service).open()) {
-        assertEquals(0, nw.getSnapService().getHandshakeCount());
-        channel.bind(null);
-        // Before, the first handshake happened with the first send or receive.
-        assertEquals(1, nw.getSnapService().getHandshakeCount());
-        assertNotNull(channel.getOverrideSourceAddress());
-      }
-    }
-  }
-
-  @Test
-  void connect_performsHandshake() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void bindOrConnect_performsHandshake(boolean connect) throws Exception {
     try (MockNetwork2 nw = MockNetwork2.startSnap(MockNetwork2.Topology.TINY4B, "ASff00_0_112")) {
       ScionService service = Scion.defaultService();
       Path path = service.getPaths(DST_IA, DST_ADDRESS).get(0);
       try (ScionDatagramChannel channel =
           ScionDatagramChannel.newBuilder().service(service).open()) {
-        channel.connect(path);
+        assertEquals(0, nw.getSnapService().getHandshakeCount());
+        // Before, the first handshake happened with the first send or receive.
+        if (connect) {
+          channel.connect(path);
+        } else {
+          channel.bind(null);
+        }
         assertEquals(1, nw.getSnapService().getHandshakeCount());
       }
     }

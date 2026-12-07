@@ -197,8 +197,7 @@ public class ScionDatagramChannel extends AbstractScionChannel<ScionDatagramChan
       buffer.flip();
       int size = sendRaw(buffer, path);
       if (size == 0) {
-        // Non-blocking and the socket's send buffer is full: nothing was sent. Like
-        // DatagramChannel.send(), leave the source buffer unchanged.
+        // Send buffer full, nothing sent: like DatagramChannel, leave srcBuffer unchanged.
         srcBuffer.position(srcPosition);
         return 0;
       }
@@ -258,8 +257,7 @@ public class ScionDatagramChannel extends AbstractScionChannel<ScionDatagramChan
 
       int sent = sendRaw(buffer, path);
       if (sent == 0) {
-        // Non-blocking and the socket's send buffer is full: nothing was sent. Like
-        // DatagramChannel.write(), leave the source buffer unchanged.
+        // Send buffer full, nothing sent: like DatagramChannel, leave src unchanged.
         src.position(srcPosition);
         return 0;
       }

@@ -319,21 +319,13 @@ TODO Snap
     handshake. Before, it was not repeated until the next token renewal.
   [#347](https://github.com/scionproto-contrib/jpan/pull/347)
 - SNAP review follow-ups:
-  - `send()` and `write()` return 0 when the (non-blocking) socket buffer is full, as
-    `DatagramChannel` does. Before, `send()` returned a negative number and `write()` threw. In
-    blocking mode, SNAP now waits until the socket is writable.
-  - Handshake initiations use strictly increasing TAI64N timestamps with nanosecond resolution.
-    Before, two initiations in the same millisecond (e.g. two channels) could be rejected.
-  - The first SNAP handshake happens when the channel is bound or connected, not on the first send
-    or receive.
-  - Dead-peer detection like scion-sdk: if data was sent but nothing was received for 15 seconds,
-    the tunnel re-handshakes.
-  - In `auto` underlay mode, a failure of SNAP authentication or discovery falls back to the other
-    bootstrap methods instead of failing.
-  - A tunnel waiting for another tunnel's identity registration stops waiting when it is closed.
-  - HTTP control-plane calls are limited by `org.scion.controlPlane.timeoutMs`; the path service
-    client uses the shared HTTP client.
-  - Documentation fixes (bootstrap order, token use, SNAP docs) and clearer log/error messages.
+  - `send()`/`write()` return 0 if the socket buffer is full (before: negative value / exception).
+  - Strictly increasing, nanosecond TAI64N timestamps; inits in the same millisecond collided.
+  - The first handshake happens at bind/connect.
+  - Re-handshake if data was sent but nothing was received for 15 s (like scion-sdk).
+  - `auto` mode falls back to the other bootstrap methods if SNAP authentication/discovery fails.
+  - Waiting for another tunnel's identity registration ends when the tunnel is closed.
+  - HTTP calls time out after `org.scion.controlPlane.timeoutMs`; docs and log messages fixed.
   [#348](https://github.com/scionproto-contrib/jpan/pull/348)
 
 ## [0.8.2] - 2026-11-17

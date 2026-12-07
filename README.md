@@ -350,11 +350,8 @@ or specifying a local topology file or a topology server address.
 The requestMethod `Scion.defaultService()` (internally called by `ScionDatagramChannel.open()`) will 
 attempt to get network information in the following order until it succeeds:
 - For debugging: Check for local topology file (if file name is provided)
-- If the underlay mode is `snap` or `auto`: SNAP bootstrap, if an API key, or a SNAP token together
-  with an endhost API or endhost API discovery service, is provided. This uses the SNAP
-  authentication service and endhost API discovery, see
-  [SNAP](#snap----warning-support-is-experimental-api-is-not-stable). In `auto` mode, a failure
-  here falls back to the following methods.
+- If the underlay mode is `snap` or `auto`: SNAP bootstrap (if configured), see
+  [SNAP](#snap----warning-support-is-experimental-api-is-not-stable).
 - Check for path service (new endhost API, if address is provided)
 - For debugging: Check for bootstrap server address (if address is provided)
 - For debugging: Check for DNS records in non-default DNS server (if DNS server name is provided)
@@ -431,11 +428,9 @@ otherwise UDP), and only if JPAN bootstraps via an endhost API. SNAP requires a 
   be set in code with `ScionService.Builder.snapApiToken(String)`, which takes precedence over the
   configured token and API key.
 
-In `snap` mode, a failure of SNAP authentication or discovery is an error. In `auto` mode, JPAN
-logs a warning and bootstraps without SNAP (UDP underlay).
-
-A channel performs the tunnel handshake with the SNAP data plane when it is bound or connected
-(explicitly, or implicitly by the first `send()`/`receive()`).
+If SNAP authentication or discovery fails, `snap` mode reports an error and `auto` mode falls back
+to the other bootstrap methods (UDP underlay). A channel performs the tunnel handshake when it is
+bound or connected.
 
 The SNAP control plane, which provides the address and key of the data plane, is advertised by the
 endhost API, unless it is set explicitly. It must use https; plain http is only accepted for

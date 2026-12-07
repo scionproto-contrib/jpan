@@ -110,12 +110,8 @@ public final class SnapUnderlay implements Underlay {
   }
 
   /**
-   * Establishes the tunnel (the first handshake), so that bind() and connect() fail if the SNAP
-   * data plane cannot be reached, and a non-blocking channel does not run the handshake in its
-   * first send() or receive(). Afterwards this is cheap: it only checks the session (see {@link
-   * SnapTunnel#ensureUsableSession()}).
-   *
-   * <p>No NAT mapping: it would run STUN probes over the tunnel's socket.
+   * Performs the first handshake, so that bind() and connect() fail if the data plane cannot be
+   * reached. No NAT mapping: it would run STUN probes over the tunnel's socket.
    */
   @Override
   public void onBound() throws IOException {

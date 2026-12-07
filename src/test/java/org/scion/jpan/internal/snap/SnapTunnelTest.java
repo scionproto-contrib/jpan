@@ -562,7 +562,6 @@ class SnapTunnelTest {
     SnapTunnel tunnel = build(clockedTunnel().keepaliveInterval(50));
     tunnel.ensureConnected();
     assertEquals(1, mockSnapService.getHandshakeCount());
-    now.addAndGet(TimeUnit.MILLISECONDS.toNanos(1));
     tunnel.sendPacket(new byte[] {1}); // the echo is never read
     now.addAndGet(SnapTunnel.DEAD_PEER_TIMEOUT_NANOS);
 
@@ -579,7 +578,6 @@ class SnapTunnelTest {
   void deadPeer_replyReceived_noRehandshake() throws IOException {
     SnapTunnel tunnel = build(clockedTunnel().keepaliveInterval(50));
     tunnel.ensureConnected();
-    now.addAndGet(TimeUnit.MILLISECONDS.toNanos(1));
     tunnel.sendPacket(new byte[] {1});
     assertNotNull(receive(tunnel));
     now.addAndGet(SnapTunnel.DEAD_PEER_TIMEOUT_NANOS);

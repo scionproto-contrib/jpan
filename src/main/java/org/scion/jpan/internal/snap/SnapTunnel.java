@@ -35,6 +35,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.LongSupplier;
 import org.bouncycastle.crypto.InvalidCipherTextException;
 import org.scion.jpan.ScionRuntimeException;
@@ -94,8 +95,8 @@ final class SnapTunnel {
    */
   static final long DEAD_PEER_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(10 + 5);
 
-  // Upper bound for one wait in awaitWritable(); the loop re-checks close and interrupt.
-  private static final long WRITABLE_POLL_MILLIS = 100;
+  // Retry interval of a blocking send while the socket's send buffer is full.
+  private static final long WRITABLE_RETRY_NANOS = TimeUnit.MILLISECONDS.toNanos(1);
 
   /**
    * REHANDSHAKE_BUDGET: how long a previously established tunnel keeps trying to re-establish its
@@ -112,8 +113,6 @@ final class SnapTunnel {
   // Used only by the handshake waiter in ensureConnected() (which runs under the instance lock), so
   // it never contends with a receivePacket() thread blocked in a select() on `selector`.
   private final Selector handshakeSelector;
-  // For waiting until the channel is writable, see sendPacket(). Registered for OP_WRITE.
-  private final Selector writeSelector;
   private final InetSocketAddress dataPlaneAddress;
   private final byte[] peerStatic;
   // For the ephemeral keys of handshake inits.
@@ -134,11 +133,8 @@ final class SnapTunnel {
   // first handshake and stopped in close().
   private final long keepaliveIntervalNanos;
   private volatile long lastSendNanos;
-  // For dead-peer detection, see DEAD_PEER_TIMEOUT_NANOS: the last data (not keepalive) packet
-  // sent,
-  // the last authenticated packet received, and whether a handshake is wanted (set by sending data,
-  // cleared by receiving; consumed when the handshake is requested).
-  private volatile long lastDataSentNanos;
+  // For dead-peer detection, see DEAD_PEER_TIMEOUT_NANOS: the last authenticated packet received,
+  // and whether data was sent since then (consumed when the handshake is requested).
   private volatile long lastReceivedNanos;
   private volatile boolean wantHandshake;
   // Set when the peer seems dead: the next ensureConnected() re-handshakes although the session is
@@ -233,8 +229,6 @@ final class SnapTunnel {
       this.channel.register(this.selector, SelectionKey.OP_READ);
       this.handshakeSelector = Selector.open();
       this.channel.register(this.handshakeSelector, SelectionKey.OP_READ);
-      this.writeSelector = Selector.open();
-      this.channel.register(this.writeSelector, SelectionKey.OP_WRITE);
     } catch (IOException e) {
       throw new ScionRuntimeException("failed to open SNAP tunnel socket", e);
     }
@@ -325,11 +319,6 @@ final class SnapTunnel {
       handshakeSelector.close();
     } catch (IOException e) {
       log.warn("Error closing SNAP tunnel handshake selector", e);
-    }
-    try {
-      writeSelector.close();
-    } catch (IOException e) {
-      log.warn("Error closing SNAP tunnel write selector", e);
     }
     try {
       channel.close();
@@ -983,11 +972,6 @@ final class SnapTunnel {
       sendToDataPlane(encrypt(new byte[0]));
       nextNanos = intervalNanos;
     }
-    if (wantHandshake) {
-      // Check again when the peer would count as dead.
-      long untilDeadNanos = lastReceivedNanos + DEAD_PEER_TIMEOUT_NANOS - nanoClock.getAsLong();
-      nextNanos = Math.min(nextNanos, Math.max(1, untilDeadNanos));
-    }
     return nextNanos;
   }
 
@@ -1007,9 +991,7 @@ final class SnapTunnel {
    */
   private boolean isPeerDead() {
     long now = nanoClock.getAsLong();
-    if (wantHandshake
-        && lastDataSentNanos - lastReceivedNanos > 0
-        && now - lastReceivedNanos >= DEAD_PEER_TIMEOUT_NANOS) {
+    if (wantHandshake && now - lastReceivedNanos >= DEAD_PEER_TIMEOUT_NANOS) {
       wantHandshake = false;
       return true;
     }
@@ -1066,15 +1048,13 @@ final class SnapTunnel {
     ensureUsableSession();
     byte[] datagram = encrypt(scionPacket);
     int sent = sendToDataPlane(datagram);
-    // Like scion-sdk's send(): if the socket's send buffer is full, a blocking tunnel waits until
-    // the socket is writable and retries; a non-blocking one reports 0 (nothing sent), like a
-    // non-blocking DatagramChannel.
+    // Socket send buffer full: a blocking tunnel retries (like scion-sdk), a non-blocking one
+    // reports 0 (nothing sent), like DatagramChannel.
     while (sent == 0 && blocking) {
       awaitWritable();
       sent = sendToDataPlane(datagram);
     }
     if (sent > 0 && scionPacket.length > 0) {
-      lastDataSentNanos = nanoClock.getAsLong();
       wantHandshake = true;
     }
     // The channel is non-blocking, so send() is all-or-nothing: either the whole encrypted
@@ -1084,17 +1064,10 @@ final class SnapTunnel {
     return sent > 0 ? scionPacket.length : sent;
   }
 
-  /** Waits until the channel may be writable (blocking mode only). */
+  /** Waits briefly before a blocking send is retried; a full send buffer is rare. */
   private void awaitWritable() throws IOException {
     ensureOpen();
-    synchronized (writeSelector) {
-      try {
-        writeSelector.select(WRITABLE_POLL_MILLIS);
-        writeSelector.selectedKeys().clear();
-      } catch (ClosedSelectorException e) {
-        throw closedCause != null ? closedException() : new ClosedChannelException();
-      }
-    }
+    LockSupport.parkNanos(WRITABLE_RETRY_NANOS);
     if (Thread.currentThread().isInterrupted()) {
       throw closeByInterrupt();
     }

@@ -231,7 +231,6 @@ public class ScionService {
     }
 
     // Try SNAP discovery service
-    RuntimeException snapFailure = null;
     if (Config.isUnderlaySnapAllowed()) {
       validateSnapAuthConfig();
       try {
@@ -245,21 +244,9 @@ public class ScionService {
         }
         // "auto": SNAP if available, otherwise UDP.
         LOG.warn("SNAP bootstrap failed, trying other bootstrap methods: {}", e.toString());
-        snapFailure = e;
       }
     }
 
-    try {
-      return bootstrapServiceWithoutSnap(builder);
-    } catch (RuntimeException e) {
-      if (snapFailure != null) {
-        e.addSuppressed(snapFailure);
-      }
-      throw e;
-    }
-  }
-
-  private static <T extends ScionService> T bootstrapServiceWithoutSnap(Builder<T> builder) {
     String pathService = Config.getPathService();
     if (pathService != null) {
       return create(pathService, Mode.BOOTSTRAP_PATH_SERVICE, builder);
@@ -308,9 +295,7 @@ public class ScionService {
     throw new ScionRuntimeException("Could not connect to daemon, DNS or bootstrap resource.");
   }
 
-  /**
-   * Configuration errors are reported in every underlay mode, they are not a reason to fall back.
-   */
+  /** Configuration errors are reported in every underlay mode, also in "auto". */
   private static void validateSnapAuthConfig() {
     String authKey = Config.getSnapAuthKey();
     String authService = Config.getSnapAuthenticationService();

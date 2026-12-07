@@ -314,14 +314,11 @@ final class NoiseHandshake {
   private static final AtomicLong LAST_STAMP_NANOS = new AtomicLong();
 
   /**
-   * @return the time since the epoch in nanoseconds for a handshake initiation, strictly greater
-   *     than any earlier one of this JVM.
+   * @return nanoseconds since the epoch, strictly increasing: the data plane rejects an init that
+   *     is not newer than the last one of the same (shared) static key.
    */
   static long nextTimestampNanos() {
     long now = WALL_CLOCK_AT_START_NANOS + (System.nanoTime() - NANO_TIME_AT_START);
-    // The data plane rejects an initiation whose timestamp is not later than the last one it saw
-    // for the same static key. All tunnels of a service share that key and may handshake at the
-    // same time, so the timestamps are strictly increasing.
     return LAST_STAMP_NANOS.updateAndGet(last -> Math.max(now, last + 1));
   }
 
