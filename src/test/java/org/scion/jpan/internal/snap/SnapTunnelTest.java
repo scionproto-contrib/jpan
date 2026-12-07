@@ -21,6 +21,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.StandardProtocolFamily;
 import java.nio.ByteBuffer;
+import java.nio.channels.ClosedByInterruptException;
 import java.nio.channels.ClosedChannelException;
 import java.nio.channels.DatagramChannel;
 import java.util.ArrayList;
@@ -34,7 +35,10 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -154,6 +158,50 @@ class SnapTunnelTest {
     tunnel.ensureConnected();
     assertEquals(2, mockSnapService.getHandshakeInitCount());
     assertEquals(2, mockSnapService.getHandshakeCount());
+  }
+
+  /**
+   * Runs ensureConnected() in a new thread, interrupts it once {@code blocked} holds and checks
+   * that it behaves like an interruptible NIO channel: it throws a ClosedByInterruptException,
+   * leaves the interrupt status set and closes the tunnel.
+   */
+  private static void assertEnsureConnectedInterruptible(
+      SnapTunnel tunnel, BooleanSupplier blocked, String what) throws InterruptedException {
+    AtomicReference<Throwable> thrown = new AtomicReference<>();
+    AtomicBoolean interruptStatus = new AtomicBoolean();
+    Thread thread =
+        new Thread(
+            () -> {
+              try {
+                tunnel.ensureConnected();
+              } catch (Throwable e) {
+                thrown.set(e);
+              }
+              interruptStatus.set(Thread.currentThread().isInterrupted());
+            });
+    thread.start();
+    TestUtil.waitFor(blocked, 5000, what);
+    thread.interrupt();
+    thread.join(5000);
+
+    assertFalse(thread.isAlive(), "ensureConnected() did not return after the interrupt");
+    assertInstanceOf(ClosedByInterruptException.class, thrown.get());
+    assertTrue(interruptStatus.get(), "interrupt status was cleared");
+    assertTrue(tunnel.isClosed());
+    assertThrows(ClosedChannelException.class, () -> tunnel.sendPacket(new byte[] {1}));
+  }
+
+  // -------------------------------------------------------------------------
+  // Construction
+  // -------------------------------------------------------------------------
+
+  @Test
+  void build_closedChannel_throwsScionRuntimeException() throws IOException {
+    DatagramChannel channel = DatagramChannel.open(StandardProtocolFamily.INET);
+    channel.close();
+    ScionRuntimeException ex =
+        assertThrows(ScionRuntimeException.class, () -> tunnel().channel(channel).build());
+    assertInstanceOf(ClosedChannelException.class, ex.getCause());
   }
 
   // -------------------------------------------------------------------------
@@ -443,6 +491,22 @@ class SnapTunnelTest {
   }
 
   @Test
+  void keepalive_stopsWhenChannelIsClosedExternally() throws IOException {
+    DatagramChannel channel = DatagramChannel.open(StandardProtocolFamily.INET);
+    SnapTunnel tunnel = build(tunnel().channel(channel).keepaliveInterval(50));
+    tunnel.ensureConnected();
+    waitForKeepalives(1);
+
+    // Closing the channel directly, not via tunnel.close(), must stop the timer as well.
+    channel.close();
+    TestUtil.sleep(100); // let any in-flight keepalive arrive
+    int count = mockSnapService.getKeepaliveCount();
+    TestUtil.sleep(300);
+    assertEquals(count, mockSnapService.getKeepaliveCount());
+    assertFalse(tunnel.isClosed());
+  }
+
+  @Test
   void keepalive_renewsExpiredSession_withoutApplicationTraffic() throws IOException {
     // A receive-only application never calls sendPacket(), so the keepalive timer must renew the
     // session. Otherwise it keeps sending keepalives with keys the data plane rejects after 180 s.
@@ -588,6 +652,15 @@ class SnapTunnelTest {
     ClosedChannelException ex =
         assertThrows(ClosedChannelException.class, () -> tunnel.sendPacket(new byte[] {1}));
     assertNull(ex.getCause());
+  }
+
+  @Test
+  void ensureConnected_interruptedWhileAwaitingHandshakeResponse_closesTunnel()
+      throws InterruptedException {
+    mockSnapService.dropHandshakeInits(Integer.MAX_VALUE);
+    SnapTunnel tunnel = build(tunnel());
+    assertEnsureConnectedInterruptible(
+        tunnel, () -> mockSnapService.getHandshakeInitCount() >= 1, "handshake init");
   }
 
   @Test
@@ -910,6 +983,17 @@ class SnapTunnelTest {
     ExecutionException ex =
         assertThrows(ExecutionException.class, () -> future.get(5, TimeUnit.SECONDS));
     assertInstanceOf(ClosedChannelException.class, ex.getCause());
+    assertEquals(1, mockSnapService.getRegisterIdentityCallCount());
+  }
+
+  @Test
+  void ensureConnected_interruptedDuringRegistrationBackoff_closesTunnel()
+      throws InterruptedException {
+    mockSnapService.failIdentityRegistrations(Integer.MAX_VALUE);
+    SnapTunnel tunnel = build(tunnel().identity(registeringIdentity(60_000)));
+    // Without the interrupt, the backoff would last 60 s.
+    assertEnsureConnectedInterruptible(
+        tunnel, () -> mockSnapService.getRegisterIdentityCallCount() >= 1, "registration");
     assertEquals(1, mockSnapService.getRegisterIdentityCallCount());
   }
 
