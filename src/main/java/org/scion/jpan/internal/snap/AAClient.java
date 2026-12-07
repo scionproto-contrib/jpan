@@ -20,10 +20,14 @@ import org.scion.jpan.internal.util.HttpEndpoint;
 import org.scion.jpan.internal.util.ProtoHttp;
 import org.scion.jpan.proto.snap.aa.AuthServiceOuterClass;
 
-public class AAClient {
+/** Client for the SNAP authentication (AA) service: exchanges an API key for a SNAP token. */
+public final class AAClient {
 
   private AAClient() {}
 
+  /**
+   * @throws ScionRuntimeException if the request fails or the response has no token
+   */
   public static Result fetch(String apiKey, String serverUrl) {
     String baseUrl = HttpEndpoint.normalizeBaseUrl(serverUrl, "https");
     AuthServiceOuterClass.AuthenticateByKeyRequest request =
@@ -32,10 +36,9 @@ public class AAClient {
             .setDeviceId("jpan-app")
             .setRequestedValidity(0)
             .build();
-    byte[] responseBytes;
     AuthServiceOuterClass.AuthenticateByKeyResponse parsed;
     try {
-      responseBytes =
+      byte[] responseBytes =
           ProtoHttp.post(
               ProtoHttp.newClient(),
               baseUrl + "/anapaya.aa.v1.AuthService/AuthenticateByKey",
@@ -46,8 +49,10 @@ public class AAClient {
               .mergeFrom(responseBytes)
               .build();
     } catch (IOException e) {
-      throw new ScionRuntimeException(
-          "SNAP AA auth failed: " + serverUrl + " with " + e.getMessage(), e);
+      throw new ScionRuntimeException("SNAP authentication failed at " + serverUrl, e);
+    }
+    if (parsed.getSnapToken().isEmpty()) {
+      throw new ScionRuntimeException("SNAP authentication returned no token: " + serverUrl);
     }
     String discoveryUrl = null;
     if (parsed.hasMetadata() && parsed.getMetadata().hasEndhostApiDiscoveryUrl()) {

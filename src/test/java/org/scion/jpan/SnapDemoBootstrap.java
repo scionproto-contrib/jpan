@@ -23,18 +23,143 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 /**
- * Shared CLI/bootstrap plumbing for the SNAP demos ({@link SnapPacketDemo}, {@link SnapEchoDemo},
- * {@link SnapTracerouteDemo}), which otherwise all duplicate this logic verbatim.
+ * Command line parsing and bootstrap configuration shared by the SNAP demos ({@link
+ * SnapPacketDemo}, {@link SnapEchoDemo}, {@link SnapTracerouteDemo}).
  */
 final class SnapDemoBootstrap {
 
   private SnapDemoBootstrap() {}
 
+  /** Handles a demo-specific option that takes one value. */
+  interface ExtraOption {
+    /**
+     * @return {@code false} if the option is unknown
+     */
+    boolean accept(String option, String value);
+  }
+
+  /** The command line arguments common to all SNAP demos. */
+  static final class Cli {
+    final String destinationIa;
+    final InetAddress destinationIp;
+    final int localPort;
+    final int timeoutMs;
+
+    private Cli(String destinationIa, InetAddress destinationIp, int localPort, int timeoutMs) {
+      this.destinationIa = destinationIa;
+      this.destinationIp = destinationIp;
+      this.localPort = localPort;
+      this.timeoutMs = timeoutMs;
+    }
+
+    static Cli parse(String[] args, String defaultFile, String demoName) throws IOException {
+      return parse(args, defaultFile, demoName, "", (option, value) -> false);
+    }
+
+    /**
+     * Parses the arguments, or the default file if there are none, and configures the SNAP and
+     * bootstrap properties accordingly.
+     *
+     * @param extraUsage usage text of the demo-specific options
+     * @param extra handles demo-specific options
+     */
+    static Cli parse(
+        String[] args, String defaultFile, String demoName, String extraUsage, ExtraOption extra)
+        throws IOException {
+      args = readArgsOrDefaultFile(args, defaultFile);
+      String usage =
+          "Usage: "
+              + demoName
+              + " DEST_IA,[IP] (--snap-token FILE | --auth-key FILE)"
+              + " [--endhost-api URL | --discovery URL] [--snap-control URL] [--port PORT]"
+              + " [--timeout-ms MS] [--log LEVEL]"
+              + extraUsage
+              + System.lineSeparator()
+              + "  --endhost-api or --discovery is required with --snap-token.";
+
+      String destination = null;
+      String endhostApi = null;
+      String discoveryEndpoint = null;
+      String authKeyFile = null;
+      String snapTokenFile = null;
+      int localPort = 0;
+      int timeoutMs = 3000;
+
+      for (int i = 0; i < args.length; i++) {
+        String arg = args[i].trim();
+        if (arg.isEmpty() || arg.startsWith("//")) {
+          continue;
+        }
+        if (!arg.startsWith("--")) {
+          if (destination != null) {
+            throw new IllegalArgumentException("Only one destination may be specified");
+          }
+          destination = arg;
+          continue;
+        }
+        if (i + 1 >= args.length) {
+          throw new IllegalArgumentException("Missing value for " + arg);
+        }
+        String value = args[++i];
+        switch (arg) {
+          case "--endhost-api":
+            endhostApi = value;
+            System.setProperty(Constants.PROPERTY_BOOTSTRAP_PATH_SERVICE, value);
+            break;
+          case "--discovery":
+            discoveryEndpoint = value;
+            System.setProperty(Constants.PROPERTY_SNAP_PATH_SERVICE_DISCOVERY, value);
+            break;
+          case "--snap-control":
+            System.setProperty(Constants.PROPERTY_SNAP_CONTROL_PLANE, value);
+            break;
+          case "--port":
+            localPort = Integer.parseInt(value);
+            break;
+          case "--auth-key":
+            authKeyFile = value;
+            configureAuthKey(value);
+            break;
+          case "--snap-token":
+            snapTokenFile = value;
+            configureSnapToken(value);
+            break;
+          case "--timeout-ms":
+            timeoutMs = Integer.parseInt(value);
+            break;
+          case "--log":
+            configureLogging(value);
+            break;
+          default:
+            if (!extra.accept(arg, value)) {
+              throw new IllegalArgumentException("Unknown arg: " + arg);
+            }
+        }
+      }
+
+      boolean hasEndhostApi = endhostApi != null || discoveryEndpoint != null;
+      if (destination == null
+          || (snapTokenFile == null && authKeyFile == null)
+          || (authKeyFile == null && !hasEndhostApi)) {
+        throw new IllegalArgumentException(usage);
+      }
+      Destination dst = parseDestination(destination);
+      if (hasEndhostApi) {
+        String source = discoveryEndpoint != null ? "discovery: " + discoveryEndpoint : endhostApi;
+        System.out.println("Using SNAP underlay via Endhost API " + source);
+      } else {
+        System.out.println("Using SNAP underlay via Endhost API from the auth service");
+      }
+      return new Cli(dst.isdAs, dst.ip, localPort, timeoutMs);
+    }
+  }
+
   /**
    * Returns {@code args} unchanged if non-empty, otherwise reads and tokenizes {@code defaultFile}
    * (one arg per line, blank lines and {@code //}-prefixed comment lines dropped).
    */
-  static String[] readArgsOrDefaultFile(String[] args, String defaultFile) throws IOException {
+  private static String[] readArgsOrDefaultFile(String[] args, String defaultFile)
+      throws IOException {
     if (args.length != 0) {
       return args;
     }
@@ -58,7 +183,7 @@ final class SnapDemoBootstrap {
     }
   }
 
-  static Destination parseDestination(String destination) throws IOException {
+  private static Destination parseDestination(String destination) throws IOException {
     int separator = destination.indexOf(",[");
     if (separator <= 0 || !destination.endsWith("]")) {
       throw new IllegalArgumentException(
@@ -70,19 +195,19 @@ final class SnapDemoBootstrap {
   }
 
   /** Reads an API key from {@code authKeyFile} and configures the AA auth-key properties. */
-  static void configureAuthKey(String authKeyFile) throws IOException {
+  private static void configureAuthKey(String authKeyFile) throws IOException {
     String authKey = readAuthKeyFile(authKeyFile);
     System.setProperty(Constants.PROPERTY_SNAP_AUTH_SERVICE, "auth.scion.anapaya.net");
     System.setProperty(Constants.PROPERTY_SNAP_AUTH_KEY, authKey);
   }
 
   /** Reads a SNAP token from {@code snapTokenFile} and configures the SNAP auth-token property. */
-  static void configureSnapToken(String snapTokenFile) throws IOException {
+  private static void configureSnapToken(String snapTokenFile) throws IOException {
     System.setProperty(Constants.PROPERTY_SNAP_AUTH_TOKEN, readTokenFile(snapTokenFile));
   }
 
   /** Configures slf4j-simple to log at {@code level} with timestamps. */
-  static void configureLogging(String level) {
+  private static void configureLogging(String level) {
     System.setProperty("org.slf4j.simpleLogger.defaultLogLevel", level);
     System.setProperty("org.slf4j.simpleLogger.showDateTime", "true");
     System.setProperty("org.slf4j.simpleLogger.dateTimeFormat", "yyyy-MM-dd'T'HH:mm:ss.SSSXXX");
@@ -104,10 +229,5 @@ final class SnapDemoBootstrap {
       throw new IllegalArgumentException("Auth key file is empty: " + authKeyFile);
     }
     return authKey;
-  }
-
-  /** Human-readable description of which endhost API source is in use, for demo log output. */
-  static String endhostApiDescription(String endhostApi, String discoveryEndpoint) {
-    return discoveryEndpoint != null ? "discovery: " + discoveryEndpoint : endhostApi;
   }
 }

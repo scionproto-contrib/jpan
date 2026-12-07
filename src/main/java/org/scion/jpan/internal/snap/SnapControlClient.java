@@ -14,9 +14,9 @@
 
 package org.scion.jpan.internal.snap;
 
+import com.google.protobuf.ByteString;
 import java.io.IOException;
 import java.net.InetSocketAddress;
-import java.net.SocketAddress;
 import java.util.List;
 import java.util.regex.Pattern;
 import javax.net.ssl.HostnameVerifier;
@@ -33,7 +33,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /** SNAP control-plane client for Connect-RPC protobuf endpoints. */
-public class SnapControlClient {
+public final class SnapControlClient {
 
   private static final String SERVICE_PATH = "/anapaya.snap.v1.SnapControl";
   private static final String GET_DP_PATH = "/GetSnapDataPlaneAddress";
@@ -51,16 +51,16 @@ public class SnapControlClient {
   public static SnapControlClient create(LocalAS localAS) {
     String explicit = Config.getSnapControlPlaneAddress();
     if (explicit != null && !explicit.isEmpty()) {
-      LOG.warn("Using explicitly defined control service: {}", explicit);
+      LOG.info("Using explicitly defined SNAP control service: {}", explicit);
       return new SnapControlClient(explicit, localAS.getSnapTokenSource());
     }
 
-    List<LocalAS.SnapControlNode> snapControlNodes = localAS.getSnapControlNodes();
-    if (snapControlNodes.isEmpty()) {
+    List<String> snapControlAddresses = localAS.getSnapControlAddresses();
+    if (snapControlAddresses.isEmpty()) {
       return null;
     }
     // TODO Only the first node is used; the others could serve as fallbacks.
-    String address = snapControlNodes.get(0).getAddress();
+    String address = snapControlAddresses.get(0);
     return new SnapControlClient(address, localAS.getSnapTokenSource());
   }
 
@@ -71,15 +71,11 @@ public class SnapControlClient {
   SnapControlClient(String endpoint, SnapTokenSource tokenSource) {
     this.tokenSource = tokenSource != null ? tokenSource : SnapTokenSource.ofStatic(null);
     this.baseUrl = HttpEndpoint.normalizeBaseUrl(endpoint, "https");
-    // If the snap address ia a hostname (not just a bare IP:port), we attempt
-    // to check the hostname against a server certificate.
-    // If that fails we issue a warning but still allow the connection.
+    // If the address is a hostname (not an IP literal), it is checked against the server
+    // certificate. A mismatch is only logged, the connection is still allowed.
     this.httpClient =
         ProtoHttp.newClientBuilder().hostnameVerifier(SnapControlClient::verifyHostname).build();
   }
-
-  // Package-private (rather than private) so SnapControlClientWhiteboxTest can exercise these
-  // branches directly.
 
   static boolean verifyHostname(String hostname, SSLSession session) {
     if (!isIpLiteral(hostname) && !DEFAULT_VERIFIER.verify(hostname, session)) {
@@ -97,7 +93,7 @@ public class SnapControlClient {
    * @return the SNAP data plane details, or {@code null} if they could not be retrieved (the reason
    *     is logged).
    */
-  public SnapDataplaneDetails getDataPlaneAddress() {
+  public SnapDataPlane getDataPlane() {
     try {
       byte[] responseBytes =
           post(
@@ -107,7 +103,7 @@ public class SnapControlClient {
           ControlService.GetSnapDataPlaneAddressResponse.newBuilder()
               .mergeFrom(responseBytes)
               .build();
-      SocketAddress dpAddress = parseAddress(parsed.getAddress());
+      InetSocketAddress dpAddress = parseAddress(parsed.getAddress());
       String snapTunControl =
           parsed.hasSnapTunControlAddress() ? parsed.getSnapTunControlAddress() : null;
       if (!parsed.hasSnapStaticX25519()) {
@@ -118,8 +114,7 @@ public class SnapControlClient {
       if (serverStaticX25519.length != 32) {
         throw new IOException("server static x25519 key must be 32 bytes");
       }
-      return new SnapDataplaneDetails(
-          (InetSocketAddress) dpAddress, snapTunControl, serverStaticX25519, tokenSource);
+      return new SnapDataPlane(dpAddress, snapTunControl, serverStaticX25519, tokenSource);
     } catch (IOException | IllegalArgumentException e) {
       LOG.error("SNAP GetSnapDataPlaneAddress failed: {}", e.toString());
       return null;
@@ -140,9 +135,8 @@ public class SnapControlClient {
           post(
               SERVICE_PATH + REGISTER_ID_PATH,
               ControlService.RegisterSnapTunIdentityRequest.newBuilder()
-                  .setInitiatorStaticX25519(
-                      com.google.protobuf.ByteString.copyFrom(initiatorStaticX25519))
-                  .setPskShare(com.google.protobuf.ByteString.copyFrom(new byte[32]))
+                  .setInitiatorStaticX25519(ByteString.copyFrom(initiatorStaticX25519))
+                  .setPskShare(ByteString.copyFrom(new byte[32]))
                   .build()
                   .toByteArray());
       ControlService.RegisterSnapTunIdentityResponse parsed =
@@ -163,7 +157,7 @@ public class SnapControlClient {
     return ProtoHttp.post(httpClient, baseUrl + path, requestBytes, tokenSource.getToken());
   }
 
-  static SocketAddress parseAddress(String hostPort) {
+  static InetSocketAddress parseAddress(String hostPort) {
     int split = hostPort.lastIndexOf(':');
     if (split <= 0 || split >= hostPort.length() - 1) {
       throw new IllegalArgumentException("invalid host:port address " + hostPort);

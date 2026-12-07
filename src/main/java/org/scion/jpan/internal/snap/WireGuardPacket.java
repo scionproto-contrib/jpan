@@ -28,6 +28,9 @@ final class WireGuardPacket {
   static final int TYPE_DATA = 4;
 
   static final int HANDSHAKE_INIT_LEN = 148;
+  // SNAP-specific: the encrypted payload carries the assigned address (20 bytes) instead of
+  // nothing.
+  static final int HANDSHAKE_RESPONSE_LEN = 112;
   static final int COOKIE_REPLY_LEN = 64;
 
   private WireGuardPacket() {}
@@ -51,7 +54,7 @@ final class WireGuardPacket {
   }
 
   static HandshakeResponse parseHandshakeResponse(byte[] packet) {
-    if (packet.length < 112) {
+    if (packet.length != HANDSHAKE_RESPONSE_LEN) {
       return null;
     }
     ByteBuffer in = ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN);

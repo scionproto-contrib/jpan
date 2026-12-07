@@ -20,13 +20,13 @@ import java.net.InetSocketAddress;
  * SNAP data plane information returned by the SNAP control API, and the client identity that all
  * tunnels to this data plane share. {@link #close()} it when it is no longer used.
  */
-public final class SnapDataplaneDetails {
+public final class SnapDataPlane {
   private final InetSocketAddress address;
   private final String snapTunControlAddress;
   private final byte[] snapStaticX25519;
   private final SnapIdentity identity;
 
-  SnapDataplaneDetails(
+  SnapDataPlane(
       InetSocketAddress address,
       String snapTunControlAddress,
       byte[] snapStaticX25519,

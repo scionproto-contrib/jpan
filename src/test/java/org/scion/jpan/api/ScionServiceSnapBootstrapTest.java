@@ -71,4 +71,24 @@ class ScionServiceSnapBootstrapTest {
       }
     }
   }
+
+  @Test
+  void builderToken_takesPrecedenceOverConfiguredToken() {
+    try (MockNetwork2 nw = MockNetwork2.startSnap(MockNetwork2.Topology.TINY4B, "ASff00_0_112")) {
+      System.setProperty(Constants.PROPERTY_SNAP_AUTH_TOKEN, "configured-token");
+      ScionService.Builder<ScionService> builder =
+          ScionService.Builder.create().snapApiToken("builder-token");
+      ScionService service = PackageVisibilityHelper.bootstrapService(builder);
+      try {
+        assertNotNull(PackageVisibilityHelper.getSnapDataPlaneAddress(service));
+        List<String> tokens = nw.getSnapService().getControlRequestTokens();
+        assertFalse(tokens.isEmpty());
+        for (String token : tokens) {
+          assertEquals("builder-token", token);
+        }
+      } finally {
+        service.close();
+      }
+    }
+  }
 }

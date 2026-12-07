@@ -14,8 +14,6 @@
 
 package org.scion.jpan;
 
-import java.io.IOException;
-import java.net.InetAddress;
 import java.nio.ByteBuffer;
 
 /** Plain SCION UDP packet send/receive demo for JPAN using Endhost API bootstrap and SNAP. */
@@ -28,7 +26,8 @@ public class SnapPacketDemo {
   public static void main(String[] args) throws Exception {
     System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap");
 
-    Cli cli = Cli.parse(args);
+    SnapDemoBootstrap.Cli cli =
+        SnapDemoBootstrap.Cli.parse(args, "snap-packet-demo.txt", "SnapPacketDemo");
 
     ScionService service = Scion.defaultService();
     long destinationIa = ScionUtil.parseIA(cli.destinationIa);
@@ -80,99 +79,6 @@ public class SnapPacketDemo {
   private static void println(String msg) {
     if (PRINT) {
       System.out.println(msg);
-    }
-  }
-
-  private static final class Cli {
-    final String destinationIa;
-    final InetAddress destinationIp;
-    final int localPort;
-    final int timeoutMs;
-
-    private Cli(String destinationIa, InetAddress destinationIp, int localPort, int timeoutMs) {
-      this.destinationIa = destinationIa;
-      this.destinationIp = destinationIp;
-      this.localPort = localPort;
-      this.timeoutMs = timeoutMs;
-    }
-
-    static Cli parse(String[] args) throws IOException {
-      args = SnapDemoBootstrap.readArgsOrDefaultFile(args, "snap-tr-demo.txt");
-
-      String destination = null;
-      String endhostApi = null;
-      String discoveryEndpoint = null;
-      String snapControl = null;
-      int localPort = 0;
-      String authKeyFile = null;
-      String snapTokenFile = null;
-      int timeoutMs = 3000;
-
-      for (int i = 0; i < args.length; i++) {
-        if (args[i].trim().isEmpty() || args[i].trim().startsWith("//")) {
-          continue;
-        }
-        switch (args[i]) {
-          case "--endhost-api":
-            endhostApi = args[++i];
-            System.setProperty(Constants.PROPERTY_BOOTSTRAP_PATH_SERVICE, endhostApi);
-            break;
-          case "--discovery":
-            discoveryEndpoint = args[++i];
-            System.setProperty(Constants.PROPERTY_SNAP_PATH_SERVICE_DISCOVERY, discoveryEndpoint);
-            break;
-          case "--snap-control":
-            snapControl = args[++i];
-            System.setProperty(Constants.PROPERTY_SNAP_CONTROL_PLANE, snapControl);
-            break;
-          case "--port":
-            localPort = Integer.parseInt(args[++i]);
-            break;
-          case "--auth-key":
-            authKeyFile = args[++i];
-            SnapDemoBootstrap.configureAuthKey(authKeyFile);
-            break;
-          case "--snap-token":
-            snapTokenFile = args[++i];
-            SnapDemoBootstrap.configureSnapToken(snapTokenFile);
-            break;
-          case "--timeout-ms":
-            timeoutMs = Integer.parseInt(args[++i]);
-            break;
-          case "--log":
-            SnapDemoBootstrap.configureLogging(args[++i]);
-            break;
-          default:
-            if (args[i].startsWith("--")) {
-              throw new IllegalArgumentException("Unknown arg: " + args[i]);
-            }
-            if (destination != null) {
-              throw new IllegalArgumentException("Only one destination may be specified");
-            }
-            destination = args[i];
-        }
-      }
-
-      if (destination == null || (snapTokenFile == null && authKeyFile == null)) {
-        throw new IllegalArgumentException(usage());
-      }
-
-      SnapDemoBootstrap.Destination dst = SnapDemoBootstrap.parseDestination(destination);
-
-      if (endhostApi == null && discoveryEndpoint == null) {
-        throw new IllegalArgumentException(usage());
-      }
-
-      System.out.println(
-          "Using SNAP underlay via Endhost API "
-              + SnapDemoBootstrap.endhostApiDescription(endhostApi, discoveryEndpoint));
-      return new Cli(dst.isdAs, dst.ip, localPort, timeoutMs);
-    }
-
-    private static String usage() {
-      return "Usage: SnapPacketDemo DEST_IA,[IP] (--endhost-api URL | --discovery URL) "
-          + "--port PORT --snap-token FILE [--snap-control URL] [--timeout-ms MS] "
-          + "[--log LEVEL]";
     }
   }
 }

@@ -24,9 +24,10 @@ token only over https.
 ## Bootstrap
 
 `ScionService` uses SNAP only when bootstrapped via an endhost API. The SNAP token is either
-configured explicitly (`SCION_SNAP_AUTH_TOKEN`, never renewed) or obtained from the AA with the
-API key (renewed before it expires). The endhost API addresses are configured explicitly, or
-discovered via the configured discovery URL or the one returned by the AA.
+explicit (`ScionService.Builder.snapApiToken()` or else `SCION_SNAP_AUTH_TOKEN`, never renewed) or
+obtained from the AA with the API key (renewed before it expires). The endhost API addresses are
+configured explicitly, or discovered via the configured discovery URL or the one returned by the
+AA.
 
 ```mermaid
 sequenceDiagram
@@ -63,9 +64,8 @@ sequenceDiagram
     DP--)App: encrypted SCION packets
 ```
 
-The result of `GetSnapDataPlaneAddress` is a `SnapDataplaneDetails`. It holds the client identity
-that all tunnels of the service share. The identity is registered once, and again after each token
-renewal.
+The result of `GetSnapDataPlaneAddress` is a `SnapDataPlane`. It holds the client identity that all
+tunnels of the service share. The identity is registered once, and again after each token renewal.
 
 Failure handling:
 - Mode `snap`: creating the service fails if there is no SNAP data plane, including when the
