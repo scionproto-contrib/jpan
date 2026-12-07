@@ -18,10 +18,6 @@ import com.google.protobuf.ByteString;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.util.List;
-import java.util.regex.Pattern;
-import javax.net.ssl.HostnameVerifier;
-import javax.net.ssl.HttpsURLConnection;
-import javax.net.ssl.SSLSession;
 import okhttp3.OkHttpClient;
 import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.internal.bootstrap.LocalAS;
@@ -40,9 +36,6 @@ public final class SnapControlClient {
   private static final String REGISTER_ID_PATH = "/RegisterSnapTunIdentity";
 
   private static final Logger LOG = LoggerFactory.getLogger(SnapControlClient.class.getName());
-  private static final HostnameVerifier DEFAULT_VERIFIER =
-      HttpsURLConnection.getDefaultHostnameVerifier();
-  private static final Pattern IPV4_LITERAL = Pattern.compile("^\\d{1,3}(\\.\\d{1,3}){3}$");
 
   private final OkHttpClient httpClient;
   private final String baseUrl;
@@ -71,22 +64,8 @@ public final class SnapControlClient {
   SnapControlClient(String endpoint, SnapTokenSource tokenSource) {
     this.tokenSource = tokenSource != null ? tokenSource : SnapTokenSource.ofStatic(null);
     this.baseUrl = HttpEndpoint.normalizeBaseUrl(endpoint, "https");
-    // If the address is a hostname (not an IP literal), it is checked against the server
-    // certificate. A mismatch is only logged, the connection is still allowed.
-    this.httpClient =
-        ProtoHttp.newClientBuilder().hostnameVerifier(SnapControlClient::verifyHostname).build();
-  }
-
-  static boolean verifyHostname(String hostname, SSLSession session) {
-    if (!isIpLiteral(hostname) && !DEFAULT_VERIFIER.verify(hostname, session)) {
-      LOG.warn("Hostname \"{}\" could not be verified.", hostname);
-    }
-    return true;
-  }
-
-  static boolean isIpLiteral(String host) {
-    // IPv6 literals always contain ':', which is never valid in a DNS hostname.
-    return host.indexOf(':') >= 0 || IPV4_LITERAL.matcher(host).matches();
+    // Like the Rust client, the host (name or IP address) must match the server certificate.
+    this.httpClient = ProtoHttp.newClient();
   }
 
   /**

@@ -31,7 +31,6 @@ import okio.Buffer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.proto.snap.ControlService;
@@ -77,26 +76,18 @@ class SnapControlClientWhiteboxTest {
   }
 
   // -------------------------------------------------------------------------
-  // isIpLiteral()
+  // TLS: certificate chain and host verification over a genuine TLS connection
   // -------------------------------------------------------------------------
 
-  @ParameterizedTest
-  @CsvSource({"127.0.0.1, true", "::1, true", "snap.example.com, false"})
-  void isIpLiteral_variousHosts_classifiedCorrectly(String host, boolean expected) {
-    assertEquals(expected, SnapControlClient.isIpLiteral(host));
-  }
-
-  // -------------------------------------------------------------------------
-  // verifyHostname() over a genuine TLS connection
-  // -------------------------------------------------------------------------
-
-  @Test
-  void verifyHostname_mismatchedHostnameOnTrustedChain_stillConnects() throws Exception {
-    // A hostname mismatch is only logged as a warning, see SnapControlClient.
+  /**
+   * Starts an HTTPS server whose certificate has the given subject alternative name and is
+   * installed as trusted, and returns a client that connects to it via {@code host}.
+   */
+  private SnapControlClient trustedServer(String certificateName, String host) throws Exception {
     HeldCertificate serverCert =
         new HeldCertificate.Builder()
-            .commonName("not-the-name-we-connect-to")
-            .addSubjectAlternativeName("not-the-name-we-connect-to")
+            .commonName(certificateName)
+            .addSubjectAlternativeName(certificateName)
             .build();
     HandshakeCertificates serverCertificates =
         new HandshakeCertificates.Builder().heldCertificate(serverCert).build();
@@ -106,15 +97,33 @@ class SnapControlClientWhiteboxTest {
     server.useHttps(serverCertificates.sslSocketFactory(), false);
     server.enqueue(validGetDataPlaneAddressResponse());
     server.start();
-
-    SnapControlClient client = new SnapControlClient("https://localhost:" + server.getPort(), null);
-
-    assertNotNull(client.getDataPlane());
+    return new SnapControlClient("https://" + host + ":" + server.getPort(), null);
   }
 
   @Test
-  void verifyHostname_untrustedCertificateChain_stillFails() throws Exception {
-    // Unlike the hostname, the certificate chain is enforced.
+  void tls_matchingHostname_connects() throws Exception {
+    assertNotNull(trustedServer("localhost", "localhost").getDataPlane());
+  }
+
+  @Test
+  void tls_matchingIpAddress_connects() throws Exception {
+    assertNotNull(trustedServer("127.0.0.1", "127.0.0.1").getDataPlane());
+  }
+
+  @Test
+  void tls_mismatchedHostnameOnTrustedChain_fails() throws Exception {
+    // Like the Rust client, a trusted certificate for another name is rejected.
+    assertNull(trustedServer("not-the-name-we-connect-to", "localhost").getDataPlane());
+  }
+
+  @Test
+  void tls_ipAddressNotInCertificate_fails() throws Exception {
+    // An IP address is verified as well; it must be in the certificate.
+    assertNull(trustedServer("localhost", "127.0.0.1").getDataPlane());
+  }
+
+  @Test
+  void tls_untrustedCertificateChain_fails() throws Exception {
     HeldCertificate serverCert =
         new HeldCertificate.Builder()
             .commonName("localhost")
