@@ -44,6 +44,9 @@ final class SnapIdentity {
   /** The Rust client uses half of its 10 attempts for the initial registration. */
   static final int REGISTRATION_MAX_ATTEMPTS = 5;
 
+  // How often a caller waiting for another caller's registration checks its cancel latch.
+  private static final long LOCK_POLL_MILLIS = 50;
+
   final X25519PrivateKeyParameters staticPrivate;
   final byte[] staticPublic;
   private final SnapControlClient controlClient;
@@ -51,7 +54,6 @@ final class SnapIdentity {
   private final Runnable tokenRenewalListener = this::onTokenRenewed;
   // Serializes registrations; see ensureRegistered().
   private final ReentrantLock registrationLock = new ReentrantLock();
-  private static final long LOCK_POLL_MILLIS = 50;
   private volatile boolean closed;
   // PSK share from the last registration; null until registered. Replaced after a token renewal,
   // see onTokenRenewed().

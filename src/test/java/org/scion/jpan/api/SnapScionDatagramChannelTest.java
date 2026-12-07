@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
+import java.time.Duration;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -98,20 +99,14 @@ class SnapScionDatagramChannelTest {
       nw.getSnapService().dropHandshakeInits(100);
       ScionDatagramChannel channel =
           ScionDatagramChannel.newBuilder().service(Scion.defaultService()).open();
-      ExecutorService pool = Executors.newFixedThreadPool(2);
+      ExecutorService pool = Executors.newSingleThreadExecutor();
       try {
         Future<?> bind = pool.submit(() -> channel.bind(null));
         TestUtil.waitFor(
             () -> nw.getSnapService().getHandshakeInitCount() >= 1, 5000, "handshake init");
         // Before, close() waited for the lock that bind() holds during the handshake (up to 90 s).
-        Future<?> close =
-            pool.submit(
-                () -> {
-                  channel.close();
-                  return null;
-                });
+        assertTimeoutPreemptively(Duration.ofSeconds(2), channel::close);
         assertThrows(ExecutionException.class, () -> bind.get(2, TimeUnit.SECONDS));
-        close.get(2, TimeUnit.SECONDS);
       } finally {
         pool.shutdownNow();
         channel.close();

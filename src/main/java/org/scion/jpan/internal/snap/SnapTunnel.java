@@ -956,23 +956,17 @@ final class SnapTunnel {
       return intervalNanos;
     }
     if (isPeerDead()) {
-      log.info(
-          "SNAP: no packet from the data plane for {} s after sending data",
-          TimeUnit.NANOSECONDS.toSeconds(nanoClock.getAsLong() - lastReceivedNanos));
       forceRehandshake = true;
       requestRenewal();
       return intervalNanos;
     }
     long idleNanos = nanoClock.getAsLong() - lastSendNanos;
-    long nextNanos;
     if (idleNanos < intervalNanos) {
-      nextNanos = intervalNanos - idleNanos;
-    } else {
-      log.debug("SNAP sending keepalive to {}", dataPlaneAddress);
-      sendToDataPlane(encrypt(new byte[0]));
-      nextNanos = intervalNanos;
+      return intervalNanos - idleNanos;
     }
-    return nextNanos;
+    log.debug("SNAP sending keepalive to {}", dataPlaneAddress);
+    sendToDataPlane(encrypt(new byte[0]));
+    return intervalNanos;
   }
 
   /** Records an authenticated packet (including keepalives) for dead-peer detection. */
@@ -990,8 +984,7 @@ final class SnapTunnel {
    * such episode: the next data packet sent re-arms it, a received packet disarms it.
    */
   private boolean isPeerDead() {
-    long now = nanoClock.getAsLong();
-    if (wantHandshake && now - lastReceivedNanos >= DEAD_PEER_TIMEOUT_NANOS) {
+    if (wantHandshake && nanoClock.getAsLong() - lastReceivedNanos >= DEAD_PEER_TIMEOUT_NANOS) {
       wantHandshake = false;
       return true;
     }
@@ -1066,7 +1059,6 @@ final class SnapTunnel {
 
   /** Waits briefly before a blocking send is retried; a full send buffer is rare. */
   private void awaitWritable() throws IOException {
-    ensureOpen();
     LockSupport.parkNanos(WRITABLE_RETRY_NANOS);
     if (Thread.currentThread().isInterrupted()) {
       throw closeByInterrupt();

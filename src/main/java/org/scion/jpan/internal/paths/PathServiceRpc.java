@@ -38,6 +38,8 @@ public class PathServiceRpc {
 
   private final List<PathService> services = new ArrayList<>();
   private final LocalAS localAS;
+  // Shares the connection pool and dispatcher with the other control-plane clients.
+  private final OkHttpClient httpClient = ProtoHttp.newClient();
 
   public static PathServiceRpc create(LocalAS localAS) {
     return new PathServiceRpc(localAS);
@@ -80,7 +82,7 @@ public class PathServiceRpc {
               .post(requestBody)
               .build();
 
-      try (Response response = ps.httpClient.newCall(request).execute()) {
+      try (Response response = httpClient.newCall(request).execute()) {
         ResponseBody body = response.body();
         if (!response.isSuccessful() || body == null) {
           String srcIsdAs = ScionUtil.toStringIA(srcIA);
@@ -119,24 +121,21 @@ public class PathServiceRpc {
 
   private static class PathService {
     private final String address;
-    private OkHttpClient httpClient;
+    private boolean inUse;
 
     public PathService(String address) {
       this.address = address;
     }
 
     void init() {
-      if (httpClient != null) {
-        return;
+      if (!inUse) {
+        LOG.info("Bootstrapping with path service: {}", address);
+        inUse = true;
       }
-      LOG.info("Bootstrapping with path service: {}", address);
-      httpClient = ProtoHttp.newClient();
     }
 
     void close() {
-      // The dispatcher and connection pool are shared (ProtoHttp), so they are not cancelled or
-      // evicted here.
-      httpClient = null;
+      inUse = false;
     }
   }
 }
