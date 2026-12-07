@@ -300,6 +300,9 @@ TODO Snap
   [#342](https://github.com/scionproto-contrib/jpan/pull/342)
 - SNAP cleanup: more cleanup and tests.
   [#343](https://github.com/scionproto-contrib/jpan/pull/343)
+- SNAP: the SNAP control client verifies the server certificate against the host, like the Rust
+  client. Before, IP addresses were not checked and a hostname mismatch was only logged.
+  [#344](https://github.com/scionproto-contrib/jpan/pull/344)
 
 ## [0.8.2] - 2026-11-17
 
