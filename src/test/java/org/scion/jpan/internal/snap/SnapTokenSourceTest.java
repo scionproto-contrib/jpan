@@ -135,6 +135,9 @@ class SnapTokenSourceTest {
         TestUtil.sleep(500);
         // Before, a rejected key was retried after every retry delay, forever.
         assertEquals(1, aa.getRequestCount() - before);
+        // Also getToken() does not retry it, although the token has expired.
+        source.getToken();
+        assertEquals(1, aa.getRequestCount() - before);
       } finally {
         source.close();
       }

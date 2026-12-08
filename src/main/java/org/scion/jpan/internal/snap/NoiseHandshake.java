@@ -51,6 +51,12 @@ final class NoiseHandshake {
   private static final int KEY_LEN = 32;
 
   /**
+   * Like the Rust client (scion-sdk {@code snap-tun}), no PSK is used, i.e. it is all zeros. The
+   * PSK share that the SNAP control plane returns on registration is ignored, as there.
+   */
+  private static final byte[] PRESHARED_KEY = new byte[KEY_LEN];
+
+  /**
    * A cookie from a cookie reply is valid for 120s (the responder rotates its cookie secret every
    * two minutes); like the WireGuard reference implementation, stop using it 5s early to allow for
    * latency.
@@ -71,8 +77,6 @@ final class NoiseHandshake {
     final byte[] packet;
     // The AAD of the encrypted cookie in a cookie reply to this init.
     final byte[] mac1;
-    // The PSK when this init was built; a token renewal may replace it meanwhile.
-    final byte[] presharedKey;
 
     private Initiation(
         int localIndex,
@@ -80,15 +84,13 @@ final class NoiseHandshake {
         byte[] chainingKey,
         byte[] hash,
         byte[] packet,
-        byte[] mac1,
-        byte[] presharedKey) {
+        byte[] mac1) {
       this.localIndex = localIndex;
       this.ephemeralPrivate = ephemeralPrivate;
       this.chainingKey = chainingKey;
       this.hash = hash;
       this.packet = packet;
       this.mac1 = mac1;
-      this.presharedKey = presharedKey;
     }
   }
 
@@ -98,7 +100,7 @@ final class NoiseHandshake {
     final byte[] recvKey;
     final InetSocketAddress assignedAddress;
 
-    private Keys(byte[] sendKey, byte[] recvKey, InetSocketAddress assignedAddress) {
+    Keys(byte[] sendKey, byte[] recvKey, InetSocketAddress assignedAddress) {
       this.sendKey = sendKey;
       this.recvKey = recvKey;
       this.assignedAddress = assignedAddress;
@@ -115,7 +117,6 @@ final class NoiseHandshake {
       byte[] peerStatic,
       X25519PrivateKeyParameters localStaticPrivate,
       byte[] localStaticPublic,
-      byte[] presharedKey,
       byte[] cookie,
       SecureRandom random)
       throws InvalidCipherTextException {
@@ -149,15 +150,14 @@ final class NoiseHandshake {
     byte[] mac1 = computeMac1(packet, peerStatic);
     System.arraycopy(mac1, 0, packet, packet.length - 32, 16);
     setMac2(packet, cookie);
-    return new Initiation(
-        localIndex, ephemeralPrivate, chainingKey, hash, packet, mac1, presharedKey);
+    return new Initiation(localIndex, ephemeralPrivate, chainingKey, hash, packet, mac1);
   }
 
   /**
    * Completes the handshake with the responder's response to {@code init}.
    *
    * @throws InvalidCipherTextException if the response could not be authenticated, e.g. because of
-   *     a wrong server key or PSK.
+   *     a wrong server key.
    * @throws IllegalArgumentException if the (authenticated) assigned address is invalid.
    */
   static Keys complete(
@@ -179,7 +179,7 @@ final class NoiseHandshake {
     chainingKey = b2sHmac(temp, new byte[] {0x01});
     temp = b2sHmac(chainingKey, diffieHellman(localStaticPrivate, responseEphemeralPublic));
     chainingKey = b2sHmac(temp, new byte[] {0x01});
-    temp = b2sHmac(chainingKey, init.presharedKey);
+    temp = b2sHmac(chainingKey, PRESHARED_KEY);
     chainingKey = b2sHmac(temp, new byte[] {0x01});
     byte[] temp2 = b2sHmac(temp, chainingKey, new byte[] {0x02});
     byte[] key = b2sHmac(temp, temp2, new byte[] {0x03});
@@ -293,11 +293,31 @@ final class NoiseHandshake {
     if (len < AEAD_TAG_LEN) {
       throw new InvalidCipherTextException("ciphertext shorter than the tag");
     }
-    ChaCha20Poly1305 cipher = newCipher(false, key, counter, aad);
     byte[] out = new byte[len - AEAD_TAG_LEN];
-    int written = cipher.processBytes(data, off, len, out, 0);
-    cipher.doFinal(out, written);
+    aeadChaCha20Open(key, counter, data, off, len, aad, out, 0);
     return out;
+  }
+
+  /**
+   * Decrypts and authenticates the ciphertext with its tag in {@code data[off, off+len)} and writes
+   * the plaintext ({@code len - AEAD_TAG_LEN} bytes) to {@code out[outOff, ...)}. {@code out} may
+   * be {@code data} with {@code outOff == off}, i.e. the ciphertext is decrypted in place. If the
+   * ciphertext cannot be authenticated, {@code out} may still have been overwritten.
+   *
+   * @param aad the associated data, or {@code null} for none
+   * @return the length of the plaintext
+   * @throws InvalidCipherTextException if the ciphertext could not be authenticated
+   */
+  static int aeadChaCha20Open(
+      byte[] key, long counter, byte[] data, int off, int len, byte[] aad, byte[] out, int outOff)
+      throws InvalidCipherTextException {
+    if (len < AEAD_TAG_LEN) {
+      throw new InvalidCipherTextException("ciphertext shorter than the tag");
+    }
+    ChaCha20Poly1305 cipher = newCipher(false, key, counter, aad);
+    int written = cipher.processBytes(data, off, len, out, outOff);
+    written += cipher.doFinal(out, outOff + written);
+    return written;
   }
 
   private static ChaCha20Poly1305 newCipher(boolean encrypt, byte[] key, long counter, byte[] aad) {

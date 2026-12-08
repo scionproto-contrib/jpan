@@ -47,7 +47,8 @@ import org.slf4j.LoggerFactory;
  * signature is not verified, the token is opaque to the client). Renewal happens on a background
  * daemon thread shortly before the expiry. If renewal fails, it is retried after a delay. If the
  * token has expired anyway (e.g. after the host was suspended), {@link #getToken()} attempts a
- * synchronous renewal. Tokens without a parseable {@code exp} claim are never renewed.
+ * synchronous renewal. Once the AA service has rejected the API key, it is not asked again. Tokens
+ * without a parseable {@code exp} claim are never renewed.
  *
  * <p>Renewals never run in a tight loop: a token that is already expired by the local clock (e.g.
  * because of clock skew) is renewed after the retry delay, any other token after at least {@link
@@ -81,6 +82,8 @@ public final class SnapTokenSource {
   private boolean closed;
   // Whether a renewal (an AA service call) is in progress; only one runs at a time.
   private boolean renewing;
+  // Whether the AA service rejected the API key; then it is not asked again.
+  private boolean rejected;
 
   /**
    * @param token a fixed token, may be {@code null}
@@ -143,6 +146,7 @@ public final class SnapTokenSource {
         }
       }
       if (closed
+          || rejected
           || !isExpired()
           || System.currentTimeMillis() - lastAttemptMillis < retryDelayMillis) {
         return token;
@@ -188,7 +192,7 @@ public final class SnapTokenSource {
    */
   private void renew() {
     synchronized (this) {
-      if (closed || renewing) {
+      if (closed || renewing || rejected) {
         return;
       }
       renewing = true;
@@ -208,8 +212,12 @@ public final class SnapTokenSource {
         return;
       }
       if (failure != null && isRejected(failure)) {
-        // Like scion-sdk: a rejected API key (e.g. revoked) is not retried.
-        LOG.error("SNAP authentication service rejected the API key, not renewing: {}", failure);
+        // Like scion-sdk: a rejected API key (e.g. revoked) is not retried, neither in the
+        // background nor by getToken().
+        rejected = true;
+        LOG.error(
+            "SNAP authentication service rejected the API key, not renewing: {}",
+            failure.toString());
         return;
       }
       if (failure != null) {

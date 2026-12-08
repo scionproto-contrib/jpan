@@ -188,6 +188,51 @@ class LocalAsFromPathServiceTest {
     assertEquals(Collections.singletonList(UDP_ISD_AS), localAS.getIsdAses());
   }
 
+  @Test
+  void getSnapControlAddresses_secureEndhostApi_usesAdvertisedAddresses() {
+    Underlays.ListUnderlaysResponse response =
+        Underlays.ListUnderlaysResponse.newBuilder().setSnap(snapUnderlayWithOneNode()).build();
+    for (String url : new String[] {"https://endhost.example.com", "http://127.0.0.1:8080"}) {
+      assertEquals(
+          Collections.singletonList("https://snap.example.com:5001"),
+          LocalAsFromPathService.getSnapControlAddresses(response, url),
+          url);
+    }
+  }
+
+  @Test
+  void getSnapControlAddresses_insecureEndhostApi_ignoresAdvertisedAddresses() {
+    // An on-path attacker could replace them: they would receive the SNAP token.
+    Underlays.ListUnderlaysResponse response =
+        Underlays.ListUnderlaysResponse.newBuilder().setSnap(snapUnderlayWithOneNode()).build();
+    for (String url : new String[] {"http://192.0.2.1:8080", "http://endhost.example.com"}) {
+      assertTrue(LocalAsFromPathService.getSnapControlAddresses(response, url).isEmpty(), url);
+    }
+  }
+
+  @Test
+  void getSnapControlAddresses_insecureEndhostApi_snapRequired_explainsWhy() {
+    Underlays.ListUnderlaysResponse response =
+        Underlays.ListUnderlaysResponse.newBuilder().setSnap(snapUnderlayWithOneNode()).build();
+    System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap");
+    ScionRuntimeException e =
+        assertThrows(
+            ScionRuntimeException.class,
+            () -> LocalAsFromPathService.getSnapControlAddresses(response, "http://192.0.2.1:80"));
+    assertTrue(e.getMessage().contains("https"), e.getMessage());
+    assertTrue(e.getMessage().contains(Constants.ENV_SNAP_CONTROL_PLANE), e.getMessage());
+
+    // With an explicit SNAP control service, the advertised ones are just ignored.
+    System.setProperty(Constants.PROPERTY_SNAP_CONTROL_PLANE, "https://snap.example.com");
+    try {
+      assertTrue(
+          LocalAsFromPathService.getSnapControlAddresses(response, "http://192.0.2.1:80")
+              .isEmpty());
+    } finally {
+      System.clearProperty(Constants.PROPERTY_SNAP_CONTROL_PLANE);
+    }
+  }
+
   private static Underlays.UdpUnderlay udpUnderlayWithOneRouter() {
     return Underlays.UdpUnderlay.newBuilder()
         .addRouters(

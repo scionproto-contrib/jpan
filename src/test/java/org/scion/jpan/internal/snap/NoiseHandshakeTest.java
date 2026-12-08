@@ -43,7 +43,6 @@ class NoiseHandshakeTest {
         peerStatic,
         localStatic,
         localStatic.generatePublicKey().getEncoded(),
-        new byte[32],
         cookie,
         random);
   }

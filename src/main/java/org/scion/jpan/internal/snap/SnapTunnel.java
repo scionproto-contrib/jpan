@@ -27,12 +27,17 @@ import java.nio.channels.SelectionKey;
 import java.nio.channels.Selector;
 import java.security.SecureRandom;
 import java.util.ArrayDeque;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.LockSupport;
@@ -76,6 +81,26 @@ final class SnapTunnel {
   private static final int MAX_QUEUED_PACKETS = 256;
 
   private static final int MAX_DATAGRAM_SIZE = 65535;
+
+  /**
+   * Runs the keepalive ticks of all tunnels. A tick never blocks (it at most sends one datagram on
+   * a non-blocking channel), so one thread serves any number of tunnels.
+   */
+  private static final ScheduledThreadPoolExecutor KEEPALIVE_SCHEDULER = newKeepaliveScheduler();
+
+  /**
+   * Runs background renewals (see {@link #requestRenewal()}): a handshake blocks for up to {@code
+   * REKEY_ATTEMPT_TIME_MILLIS}, so these do not run on the keepalive scheduler. At most one per
+   * tunnel at a time; idle threads end after a minute.
+   */
+  private static final ExecutorService RENEWAL_EXECUTOR =
+      new ThreadPoolExecutor(
+          0,
+          Integer.MAX_VALUE,
+          60,
+          TimeUnit.SECONDS,
+          new SynchronousQueue<>(),
+          daemonThreadFactory("jpan-snap-renewal"));
 
   // Handshake retry timings, mirroring gotatun's timers and the scion-sdk SNAP client. Tests can
   // shorten them with a Builder. Unlike the session lifetime (see nanoClock),
@@ -129,8 +154,8 @@ final class SnapTunnel {
   private final LongSupplier nanoClock;
 
   // Persistent keepalive: once established, an empty (keepalive) data packet is sent whenever
-  // nothing has been sent for keepaliveIntervalNanos. The timer thread is started lazily after the
-  // first handshake and stopped in close().
+  // nothing has been sent for keepaliveIntervalNanos. The ticks start after the first handshake
+  // and stop in close().
   private final long keepaliveIntervalNanos;
   private volatile long lastSendNanos;
   // For dead-peer detection, see DEAD_PEER_TIMEOUT_NANOS: the last authenticated packet received,
@@ -140,11 +165,12 @@ final class SnapTunnel {
   // Set when the peer seems dead: the next ensureConnected() re-handshakes although the session is
   // not due for rekey yet.
   private volatile boolean forceRehandshake;
-  private volatile ScheduledExecutorService keepaliveTimer;
+  // The next keepalive tick, or null before the first handshake.
+  private volatile ScheduledFuture<?> keepaliveTask;
   // Whether a background renewal (see requestRenewal()) is scheduled or running.
   private final AtomicBoolean renewalScheduled = new AtomicBoolean();
   // Counted down by close(), which also happens when the tunnel is closed for good (see
-  // closedCause). Afterwards, the keepalive timer stops and ensureConnected() throws. A
+  // closedCause). Afterwards, the keepalive ticks stop and ensureConnected() throws. A
   // registration backoff waits on it, so that close() ends the backoff at once.
   private final CountDownLatch closedLatch = new CountDownLatch(1);
   // Non-null if the tunnel was closed for good because its session could not be re-established;
@@ -174,9 +200,10 @@ final class SnapTunnel {
   private WireGuardPacket.CookieReply handshakeCookieReply;
   private final ArrayDeque<byte[]> receivedQueue = new ArrayDeque<>();
 
-  // Reused for reading datagrams from the channel, instead of allocating 64 KB per packet. The
-  // handshake waiter's buffer is only used under the instance lock. The receive buffer is shared by
-  // concurrent receivePacket() calls, which lock it only for the (non-blocking) read itself.
+  // Reused for reading datagrams from the channel, instead of allocating 64 KB per packet; data
+  // packets are decrypted in place. The handshake waiter's buffer is only used under the instance
+  // lock. The receive buffer is shared by concurrent receivePacket() calls, which lock it for the
+  // (non-blocking) read, the decryption and the copy to the caller's buffer.
   private final ByteBuffer handshakeBuffer = ByteBuffer.allocate(MAX_DATAGRAM_SIZE);
   private final ByteBuffer receiveBuffer = ByteBuffer.allocate(MAX_DATAGRAM_SIZE);
 
@@ -300,14 +327,14 @@ final class SnapTunnel {
   }
 
   /**
-   * Releases the channel, its selectors and the keepalive timer. Safe to call twice. Afterwards,
-   * {@link #ensureConnected()} throws {@link ClosedChannelException}.
+   * Releases the channel and its selectors, and stops the keepalive ticks. Safe to call twice.
+   * Afterwards, {@link #ensureConnected()} throws {@link ClosedChannelException}.
    */
   void close() {
     closedLatch.countDown();
-    ScheduledExecutorService timer = keepaliveTimer;
-    if (timer != null) {
-      timer.shutdownNow();
+    ScheduledFuture<?> task = keepaliveTask;
+    if (task != null) {
+      task.cancel(false);
     }
     try {
       selector.close();
@@ -411,17 +438,16 @@ final class SnapTunnel {
   }
 
   /**
-   * Renews the session on the keepalive thread, unless a renewal is already scheduled or running.
+   * Renews the session in the background, unless a renewal is already scheduled or running.
    * Requested by sending, receiving and the keepalive tick. Failures are logged; the next request
    * tries again, until the tunnel is closed for good (see {@link #ensureConnected()}).
    */
   private void requestRenewal() {
-    ScheduledExecutorService timer = keepaliveTimer;
-    if (timer == null || !renewalScheduled.compareAndSet(false, true)) {
+    if (isClosed() || !renewalScheduled.compareAndSet(false, true)) {
       return;
     }
     try {
-      timer.execute(
+      RENEWAL_EXECUTOR.execute(
           () -> {
             try {
               ensureConnected();
@@ -434,7 +460,7 @@ final class SnapTunnel {
             }
           });
     } catch (RejectedExecutionException e) {
-      renewalScheduled.set(false); // close() shut the timer down concurrently
+      renewalScheduled.set(false); // only if the JVM shuts down
     }
   }
 
@@ -510,25 +536,26 @@ final class SnapTunnel {
     IOException lastSendError = null;
     try {
       for (int attempt = 1; ; attempt++) {
-        // Like WireGuard, every retransmission is a fresh handshake initiation with a new sender
-        // index and ephemeral key.
-        NoiseHandshake.Initiation next = buildHandshakeInit();
         AuthenticatedResponse response;
         synchronized (stateLock) {
           // A response to the previous init may have been handed over just after its wait timed
           // out. Use it instead of discarding it.
           response = handshakeResult;
-          if (response == null) {
-            // From now on, processIncoming() ignores responses to inits before the previous one.
-            handshakePending = true;
-            previousHandshakeInit = handshakeInit;
-            handshakeInit = next;
-            handshakeCookieReply = null;
-          }
         }
         if (response != null) {
           completeHandshake(response);
           return;
+        }
+        // Like WireGuard, every retransmission is a fresh handshake initiation with a new sender
+        // index and ephemeral key. (A response to the previous init that arrives meanwhile is
+        // still accepted, and awaitHandshakeResponse() returns it at once.)
+        NoiseHandshake.Initiation next = buildHandshakeInit();
+        synchronized (stateLock) {
+          // From now on, processIncoming() ignores responses to inits before the previous one.
+          handshakePending = true;
+          previousHandshakeInit = handshakeInit;
+          handshakeInit = next;
+          handshakeCookieReply = null;
         }
         try {
           sendToDataPlane(next.packet);
@@ -571,13 +598,11 @@ final class SnapTunnel {
   /** Builds a fresh handshake initiation with a new sender index and ephemeral key. */
   private NoiseHandshake.Initiation buildHandshakeInit() throws SnapHandshakeException {
     try {
-      // The PSK may change meanwhile (token renewal); the init remembers the one it was built with.
       return NoiseHandshake.createInitiation(
           incrementLocalIndex(),
           peerStatic,
           identity.staticPrivate,
           identity.staticPublic,
-          identity.presharedKey(),
           validCookie(),
           random);
     } catch (InvalidCipherTextException e) {
@@ -607,8 +632,8 @@ final class SnapTunnel {
 
   /**
    * @return the authenticated response, or {@code null} if it could not be authenticated, e.g. a
-   *     forged response or a wrong server key or PSK. Like WireGuard, such responses are dropped:
-   *     the handshake keeps waiting and eventually times out.
+   *     forged response or a wrong server key. Like WireGuard, such responses are dropped: the
+   *     handshake keeps waiting and eventually times out.
    */
   private AuthenticatedResponse authenticate(
       NoiseHandshake.Initiation init, WireGuardPacket.HandshakeResponse response) {
@@ -660,11 +685,11 @@ final class SnapTunnel {
     // Like scion-sdk (wgx-proto): confirm the session at once. The data plane switches to a new
     // session only when it receives data on it; until then it holds back packets for this client.
     try {
-      sendToDataPlane(encrypt(new byte[0]));
+      sendToDataPlane(keepalive());
     } catch (IOException e) {
       log.debug("Failed to send SNAP keepalive after handshake: {}", e.getMessage());
     }
-    startKeepaliveTimer();
+    startKeepalive();
   }
 
   private void checkIPv4Bound() throws IOException {
@@ -719,11 +744,16 @@ final class SnapTunnel {
         log.debug("Received SNAP cookie reply");
         continue;
       }
-      byte[] wg = readFromDataPlane(handshakeBuffer);
-      if (wg != null) {
-        byte[] scion = processIncoming(wg);
-        if (scion != null) {
-          enqueueReceived(scion);
+      int len = readFromDataPlane(handshakeBuffer);
+      if (len >= 0) {
+        byte[] datagram = handshakeBuffer.array();
+        int scionLen = processIncoming(datagram, len);
+        if (scionLen > 0) { // not a keepalive
+          enqueueReceived(
+              Arrays.copyOfRange(
+                  datagram,
+                  WireGuardPacket.DATA_HEADER_LEN,
+                  WireGuardPacket.DATA_HEADER_LEN + scionLen));
         }
         continue;
       }
@@ -749,25 +779,23 @@ final class SnapTunnel {
   }
 
   /**
-   * Reads the next datagram from the SNAP data plane, skipping datagrams from other sources.
+   * Reads the next datagram from the SNAP data plane into {@code buf.array()[0, length)}, skipping
+   * datagrams from other sources.
    *
-   * @return the datagram or null if none is available.
+   * @return the length of the datagram, or -1 if none is available.
    */
-  private byte[] readFromDataPlane(ByteBuffer buf) throws IOException {
+  private int readFromDataPlane(ByteBuffer buf) throws IOException {
     while (true) {
       buf.clear();
       InetSocketAddress srcAddress = (InetSocketAddress) channel.receive(buf);
       if (srcAddress == null) {
-        return null;
+        return -1;
       }
       if (!dataPlaneAddress.equals(srcAddress)) {
         log.debug("SNAP receive: ignoring packet from unexpected source {}", srcAddress);
         continue;
       }
-      buf.flip();
-      byte[] wg = new byte[buf.remaining()];
-      buf.get(wg);
-      return wg;
+      return buf.position();
     }
   }
 
@@ -776,57 +804,70 @@ final class SnapTunnel {
    * handshake response or cookie reply is handed to the pending handshake (if it matches), a data
    * packet is decrypted.
    *
-   * @return the decrypted SCION packet, or null if the datagram was not a valid data packet.
+   * <p>A data packet is decrypted in place: the SCION packet starts at {@link
+   * WireGuardPacket#DATA_HEADER_LEN} of {@code datagram}.
+   *
+   * @param datagram the datagram in {@code datagram[0, length)}
+   * @return the length of the decrypted SCION packet (0 for a keepalive), or -1 if the datagram was
+   *     not a valid data packet.
    */
-  private byte[] processIncoming(byte[] wg) {
-    int type = WireGuardPacket.packetType(wg);
+  private int processIncoming(byte[] datagram, int length) {
+    int type = WireGuardPacket.packetType(datagram, length);
     if (type == WireGuardPacket.TYPE_HANDSHAKE_RESPONSE) {
-      WireGuardPacket.HandshakeResponse response = WireGuardPacket.parseHandshakeResponse(wg);
-      // Like WireGuard, mac1 is checked before any X25519 operation.
-      if (response == null || !NoiseHandshake.hasValidMac1(wg, identity.staticPublic)) {
-        log.debug("SNAP receive: ignoring invalid handshake response");
-        return null;
-      }
-      NoiseHandshake.Initiation init;
-      synchronized (stateLock) {
-        init = handshakePending && handshakeResult == null ? initFor(response.receiverIndex) : null;
-      }
-      if (init == null) {
-        log.debug("SNAP receive: ignoring unexpected handshake response");
-        return null;
-      }
-      // Outside the lock: this is two X25519 operations.
-      AuthenticatedResponse authenticated = authenticate(init, response);
-      if (authenticated == null) {
-        log.debug("SNAP receive: ignoring handshake response that failed authentication");
-        return null;
-      }
-      synchronized (stateLock) {
-        // The handshake may have moved on to a new init (or ended) meanwhile.
-        if (!handshakePending || handshakeResult != null || initFor(init.localIndex) != init) {
-          log.debug("SNAP receive: ignoring outdated handshake response");
-          return null;
-        }
-        handshakeResult = authenticated;
-      }
-      handshakeSelector.wakeup();
-      return null;
+      // Rare: copied, so that the buffer can be reused.
+      processHandshakeResponse(Arrays.copyOf(datagram, length));
+      return -1;
     }
     if (type == WireGuardPacket.TYPE_COOKIE_REPLY) {
-      WireGuardPacket.CookieReply reply = WireGuardPacket.parseCookieReply(wg);
-      synchronized (stateLock) {
-        if (reply != null && handshakePending && reply.receiverIndex == handshakeInit.localIndex) {
-          // A newer reply replaces one the waiter has not taken yet.
-          handshakeCookieReply = reply;
-        } else {
-          log.debug("SNAP receive: ignoring unexpected cookie reply");
-          return null;
-        }
-      }
-      handshakeSelector.wakeup();
-      return null;
+      processCookieReply(Arrays.copyOf(datagram, length));
+      return -1;
     }
-    return decrypt(wg);
+    return decryptInPlace(datagram, length);
+  }
+
+  private void processHandshakeResponse(byte[] wg) {
+    WireGuardPacket.HandshakeResponse response = WireGuardPacket.parseHandshakeResponse(wg);
+    // Like WireGuard, mac1 is checked before any X25519 operation.
+    if (response == null || !NoiseHandshake.hasValidMac1(wg, identity.staticPublic)) {
+      log.debug("SNAP receive: ignoring invalid handshake response");
+      return;
+    }
+    NoiseHandshake.Initiation init;
+    synchronized (stateLock) {
+      init = handshakePending && handshakeResult == null ? initFor(response.receiverIndex) : null;
+    }
+    if (init == null) {
+      log.debug("SNAP receive: ignoring unexpected handshake response");
+      return;
+    }
+    // Outside the lock: this is two X25519 operations.
+    AuthenticatedResponse authenticated = authenticate(init, response);
+    if (authenticated == null) {
+      log.debug("SNAP receive: ignoring handshake response that failed authentication");
+      return;
+    }
+    synchronized (stateLock) {
+      // The handshake may have moved on to a new init (or ended) meanwhile.
+      if (!handshakePending || handshakeResult != null || initFor(init.localIndex) != init) {
+        log.debug("SNAP receive: ignoring outdated handshake response");
+        return;
+      }
+      handshakeResult = authenticated;
+    }
+    handshakeSelector.wakeup();
+  }
+
+  private void processCookieReply(byte[] wg) {
+    WireGuardPacket.CookieReply reply = WireGuardPacket.parseCookieReply(wg);
+    synchronized (stateLock) {
+      if (reply == null || !handshakePending || reply.receiverIndex != handshakeInit.localIndex) {
+        log.debug("SNAP receive: ignoring unexpected cookie reply");
+        return;
+      }
+      // A newer reply replaces one the waiter has not taken yet.
+      handshakeCookieReply = reply;
+    }
+    handshakeSelector.wakeup();
   }
 
   /** Called under stateLock. */
@@ -862,57 +903,60 @@ final class SnapTunnel {
     }
   }
 
-  private void startKeepaliveTimer() {
-    if (keepaliveTimer != null || isClosed()) {
-      return;
+  private void startKeepalive() {
+    if (keepaliveTask == null) {
+      scheduleKeepalive(keepaliveIntervalNanos);
     }
-    ScheduledThreadPoolExecutor timer =
-        new ScheduledThreadPoolExecutor(
-            1,
-            r -> {
-              Thread t = new Thread(r, "SNAP-keepalive-" + dataPlaneAddress);
-              t.setDaemon(true);
-              return t;
-            });
-    keepaliveTimer = timer;
-    scheduleKeepalive(keepaliveIntervalNanos);
   }
 
   private void scheduleKeepalive(long delayNanos) {
-    ScheduledExecutorService timer = keepaliveTimer;
-    if (isClosed() || timer == null) {
+    if (isClosed()) {
       return;
     }
+    ScheduledFuture<?> task;
     try {
-      timer.schedule(this::keepaliveTick, delayNanos, TimeUnit.NANOSECONDS);
+      task = KEEPALIVE_SCHEDULER.schedule(this::keepaliveTick, delayNanos, TimeUnit.NANOSECONDS);
     } catch (RejectedExecutionException e) {
-      // close() shut the timer down concurrently.
+      return; // only if the JVM shuts down
+    }
+    keepaliveTask = task;
+    if (isClosed()) {
+      task.cancel(false); // close() ran concurrently and may have missed it
     }
   }
 
   private void keepaliveTick() {
     if (isClosed() || !channel.isOpen()) {
-      ScheduledExecutorService timer = keepaliveTimer;
-      if (timer != null) {
-        timer.shutdown();
-      }
-      return;
+      return; // also if a caller-supplied channel was closed directly
     }
     long nextDelayNanos = keepaliveIntervalNanos;
     try {
       nextDelayNanos = sendKeepaliveIfIdle();
     } catch (IOException | RuntimeException e) {
       if (isClosed()) {
-        // close() was called concurrently, or the failed re-handshake closed the tunnel for good
-        // (already logged by ensureConnected()). Either way the timer has been shut down.
+        // close() was called concurrently.
         log.debug("SNAP keepalive stopped: {}", e.toString());
         return;
       }
-      // Includes a failed session renewal (after its retransmissions); the next tick tries again
-      // until the re-handshake budget is spent.
       log.warn("SNAP keepalive failed: {}", e.toString());
     }
     scheduleKeepalive(nextDelayNanos);
+  }
+
+  private static ScheduledThreadPoolExecutor newKeepaliveScheduler() {
+    ScheduledThreadPoolExecutor scheduler =
+        new ScheduledThreadPoolExecutor(1, daemonThreadFactory("jpan-snap-keepalive"));
+    // close() cancels a tunnel's next tick; do not keep it (and the tunnel) until it is due.
+    scheduler.setRemoveOnCancelPolicy(true);
+    return scheduler;
+  }
+
+  private static ThreadFactory daemonThreadFactory(String name) {
+    return r -> {
+      Thread t = new Thread(r, name);
+      t.setDaemon(true);
+      return t;
+    };
   }
 
   /**
@@ -926,16 +970,16 @@ final class SnapTunnel {
   private long sendKeepaliveIfIdle() throws IOException {
     long intervalNanos = keepaliveIntervalNanos;
     SnapSession session = sessions.current;
-    if (session == null) {
+    if (session == null || renewalScheduled.get()) {
+      // During a renewal, its handshake inits are the outgoing traffic, and dead-peer detection
+      // would only request another one.
       return intervalNanos;
     }
     if (session.ageNanos(nanoClock.getAsLong()) >= REKEY_AFTER_NANOS) {
-      // Otherwise, only sending, receiving and sourceAddress() request a renewal. A receive-only
-      // application, e.g. one blocked in receivePacket(), never does, so without this the session
-      // would expire and the keepalives would be sent with keys the data plane rejects. The
-      // renewal runs on this (single) timer thread right after this tick; its handshake init
-      // counts as outgoing traffic, so no keepalive is needed. A failure is retried on the next
-      // tick, until the tunnel is closed for good.
+      // Otherwise, only sending and receiving request a renewal. A receive-only application, e.g.
+      // one blocked in receivePacket(), never does, so without this the session would expire and
+      // the keepalives would be sent with keys the data plane rejects. A failure is retried on the
+      // next tick, until the tunnel is closed for good.
       requestRenewal();
       return intervalNanos;
     }
@@ -949,17 +993,17 @@ final class SnapTunnel {
       return intervalNanos - idleNanos;
     }
     log.debug("SNAP sending keepalive to {}", dataPlaneAddress);
-    sendToDataPlane(encrypt(new byte[0]));
+    sendToDataPlane(keepalive());
     return intervalNanos;
   }
 
   /** Records an authenticated packet (including keepalives) for dead-peer detection. */
-  private byte[] recordReceived(byte[] plaintext) {
-    if (plaintext != null) {
+  private int recordReceived(int plaintextLength) {
+    if (plaintextLength >= 0) {
       lastReceivedNanos = nanoClock.getAsLong();
       wantHandshake = false;
     }
-    return plaintext;
+    return plaintextLength;
   }
 
   /**
@@ -975,7 +1019,8 @@ final class SnapTunnel {
     return false;
   }
 
-  byte[] encrypt(byte[] scionPacket) {
+  /** Encrypts (and consumes) the remaining bytes of {@code scionPacket}. */
+  private byte[] encrypt(ByteBuffer scionPacket) {
     SnapSession session = sessions.current;
     if (session == null) {
       throw new IllegalStateException("SNAP tunnel not connected");
@@ -983,21 +1028,48 @@ final class SnapTunnel {
     return session.encrypt(scionPacket);
   }
 
-  // Not `synchronized`: it is called by receivePacket() while another thread may hold the instance
-  // lock for a whole handshake. It only reads the (immutable, volatile) session references.
+  private byte[] keepalive() {
+    return encrypt(ByteBuffer.allocate(0));
+  }
+
+  /**
+   * For testing: decrypts a copy of {@code wireguardPacket}.
+   *
+   * @return the SCION packet, or null if the datagram was not a valid data packet.
+   */
   byte[] decrypt(byte[] wireguardPacket) {
+    byte[] copy = wireguardPacket.clone();
+    int len = decryptInPlace(copy, copy.length);
+    return len < 0
+        ? null
+        : Arrays.copyOfRange(
+            copy, WireGuardPacket.DATA_HEADER_LEN, WireGuardPacket.DATA_HEADER_LEN + len);
+  }
+
+  /**
+   * Decrypts the data packet in {@code datagram[0, length)} in place, see {@link
+   * SnapSession#decrypt}.
+   *
+   * <p>Not {@code synchronized}: it is called by receivePacket() while another thread may hold the
+   * instance lock for a whole handshake. It only reads the (immutable, volatile) session
+   * references.
+   *
+   * @return the length of the plaintext (0 for a keepalive), or -1 if the datagram was not a valid
+   *     data packet.
+   */
+  private int decryptInPlace(byte[] datagram, int length) {
     Sessions both = sessions;
     SnapSession cur = both.current;
     SnapSession prev = both.previous;
     if (cur == null) {
       log.debug("SNAP decrypt: not established");
-      return null;
+      return -1;
     }
-    WireGuardPacket.DataPacket packet = WireGuardPacket.parseDataPacket(wireguardPacket);
+    WireGuardPacket.DataPacket packet = WireGuardPacket.parseDataPacket(datagram, length);
     if (packet == null) {
-      int type = WireGuardPacket.packetType(wireguardPacket);
+      int type = WireGuardPacket.packetType(datagram, length);
       log.debug("SNAP decrypt: not a data packet (type={})", type);
-      return null;
+      return -1;
     }
     if (packet.receiverIndex == cur.localIndex) {
       return recordReceived(cur.decrypt(packet));
@@ -1011,7 +1083,7 @@ final class SnapTunnel {
         "SNAP decrypt: receiverIndex mismatch: got {} expected {}",
         packet.receiverIndex,
         cur.localIndex);
-    return null;
+    return -1;
   }
 
   InetSocketAddress localTunnelAddress() {
@@ -1019,10 +1091,21 @@ final class SnapTunnel {
     return session == null ? null : session.localTunnelAddress;
   }
 
+  /** For testing. */
+  int sendPacket(byte[] scionPacket) throws IOException {
+    return sendPacket(ByteBuffer.wrap(scionPacket));
+  }
+
+  /**
+   * Sends the remaining bytes of {@code scionPacket}. Like {@link DatagramChannel#send}, they are
+   * consumed if the packet was sent, and not if nothing was sent (0 is returned).
+   */
   // Not `synchronized`: a renewal holds the instance lock for a whole handshake, while sending
   // continues with the current session. SnapSession.encrypt() and the channel are thread-safe.
-  int sendPacket(byte[] scionPacket) throws IOException {
+  int sendPacket(ByteBuffer scionPacket) throws IOException {
     ensureUsableSession();
+    int start = scionPacket.position();
+    int length = scionPacket.remaining();
     byte[] datagram = encrypt(scionPacket);
     // Set before sending: a reply may arrive (and clear it) before send() returns.
     wantHandshake = true;
@@ -1043,7 +1126,11 @@ final class SnapTunnel {
     // datagram went out or none of it did (sent == 0). Report the SCION-level byte count, since
     // that -- not the encrypted wire size -- is what callers (e.g. ScionDatagramChannel.send())
     // expect back.
-    return sent > 0 ? scionPacket.length : sent;
+    if (sent == 0) {
+      scionPacket.position(start);
+      return 0;
+    }
+    return length;
   }
 
   /** Waits briefly before a blocking send is retried; a full send buffer is rare. */
@@ -1083,50 +1170,65 @@ final class SnapTunnel {
   private InetSocketAddress receiveConnected(ByteBuffer buffer) throws IOException {
     while (true) {
       // Packets that a concurrent handshake read from the channel come first.
-      byte[] scion = pollReceived();
-      if (scion == null) {
-        byte[] wg;
-        synchronized (receiveBuffer) {
-          wg = readFromDataPlane(receiveBuffer);
+      byte[] queued = pollReceived();
+      if (queued != null) {
+        if (deliver(queued, 0, queued.length, buffer)) {
+          return dataPlaneAddress;
         }
-        if (wg == null) {
-          if (!blocking) {
-            return null;
-          }
-          // Waits (without busy-polling) until data may be available. If close() runs
-          // concurrently, the selector wakes immediately and the next channel.receive() call
-          // throws ClosedChannelException, propagating naturally instead of looping forever.
-          awaitReadable(Long.MAX_VALUE);
-          // JDK 11+'s non-blocking receive() no longer throws ClosedByInterruptException just
-          // because the thread's interrupt status is set (JDK 8 did); since Selector.select() never
-          // clears that status either, awaitReadable() would otherwise return instantly forever,
-          // spinning this loop instead of terminating.
-          if (Thread.currentThread().isInterrupted()) {
-            throw closeByInterrupt();
+        continue;
+      }
+      // The datagram is decrypted in the shared receive buffer, so it stays locked until the
+      // SCION packet has been copied to `buffer`. Neither waits for anything.
+      synchronized (receiveBuffer) {
+        int len = readFromDataPlane(receiveBuffer);
+        if (len >= 0) {
+          byte[] datagram = receiveBuffer.array();
+          int scionLen = processIncoming(datagram, len);
+          if (scionLen >= 0
+              && deliver(datagram, WireGuardPacket.DATA_HEADER_LEN, scionLen, buffer)) {
+            return dataPlaneAddress;
           }
           continue;
         }
-        scion = processIncoming(wg);
-        if (scion == null) {
-          continue;
-        }
       }
-      if (scion.length == 0) {
-        // WireGuard keepalive: an authenticated data packet with empty plaintext. Never deliver.
-        continue;
+      if (!blocking) {
+        return null;
       }
-      if (scion.length > buffer.remaining()) {
-        // Drop the packet, like the Rust client does. Throwing here would let any remote sender
-        // abort receive() with an oversized packet. A truncated SCION packet would be useless.
-        log.debug(
-            "SNAP receivePacket: dropping packet of {} bytes, receive buffer has only {} bytes",
-            scion.length,
-            buffer.remaining());
-        continue;
+      // Waits (without busy-polling) until data may be available. If close() runs
+      // concurrently, the selector wakes immediately and the next channel.receive() call
+      // throws ClosedChannelException, propagating naturally instead of looping forever.
+      awaitReadable(Long.MAX_VALUE);
+      // JDK 11+'s non-blocking receive() no longer throws ClosedByInterruptException just
+      // because the thread's interrupt status is set (JDK 8 did); since Selector.select() never
+      // clears that status either, awaitReadable() would otherwise return instantly forever,
+      // spinning this loop instead of terminating.
+      if (Thread.currentThread().isInterrupted()) {
+        throw closeByInterrupt();
       }
-      buffer.put(scion);
-      return dataPlaneAddress;
     }
+  }
+
+  /**
+   * Copies the SCION packet {@code src[off, off+len)} to {@code buffer}.
+   *
+   * @return false if it was dropped: a keepalive, or too large for {@code buffer}.
+   */
+  private static boolean deliver(byte[] src, int off, int len, ByteBuffer buffer) {
+    if (len == 0) {
+      // WireGuard keepalive: an authenticated data packet with empty plaintext. Never deliver.
+      return false;
+    }
+    if (len > buffer.remaining()) {
+      // Drop the packet, like the Rust client does. Throwing here would let any remote sender
+      // abort receive() with an oversized packet. A truncated SCION packet would be useless.
+      log.debug(
+          "SNAP receivePacket: dropping packet of {} bytes, receive buffer has only {} bytes",
+          len,
+          buffer.remaining());
+      return false;
+    }
+    buffer.put(src, off, len);
+    return true;
   }
 
   /**

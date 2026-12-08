@@ -15,13 +15,15 @@
 package org.scion.jpan.internal.snap;
 
 import java.net.InetSocketAddress;
+import java.nio.ByteBuffer;
+import java.util.concurrent.atomic.AtomicLong;
 import org.bouncycastle.crypto.InvalidCipherTextException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
  * Keys, counters and replay window of one established WireGuard session. Thread-safe: {@link
- * #encrypt} may be called concurrently with {@link #decrypt}.
+ * #encrypt} and {@link #decrypt} may be called concurrently, also by several threads each.
  */
 final class SnapSession {
 
@@ -33,8 +35,9 @@ final class SnapSession {
   private final byte[] recvKey;
   final InetSocketAddress localTunnelAddress;
   private final long establishedAtNanos;
-  // Guarded by `this`.
-  private long sendNonce;
+  // The counter (nonce) of the next data packet sent. Concurrent senders may put their packets on
+  // the wire in a different order than their counters, which the peer's replay window tolerates.
+  private final AtomicLong sendCounter = new AtomicLong();
   // Each session has its own counter space, hence its own replay window. It has its own monitor,
   // so that decrypting never waits for encrypting.
   private final ReplayWindow replayWindow = new ReplayWindow();
@@ -57,53 +60,65 @@ final class SnapSession {
   }
 
   /**
+   * Encrypts the remaining bytes of {@code plaintext}, which is consumed.
+   *
    * @return the WireGuard data packet carrying {@code plaintext}; an empty plaintext is a
    *     keepalive.
    */
-  synchronized byte[] encrypt(byte[] plaintext) {
+  byte[] encrypt(ByteBuffer plaintext) {
+    long counter = sendCounter.getAndIncrement();
+    int len = plaintext.remaining();
+    byte[] packet =
+        WireGuardPacket.newDataPacket(peerIndex, counter, len + NoiseHandshake.AEAD_TAG_LEN);
+    byte[] in;
+    int inOff;
+    if (plaintext.hasArray()) {
+      in = plaintext.array();
+      inOff = plaintext.arrayOffset() + plaintext.position();
+      plaintext.position(plaintext.limit());
+    } else {
+      // Encrypted in place, behind the header.
+      plaintext.get(packet, WireGuardPacket.DATA_HEADER_LEN, len);
+      in = packet;
+      inOff = WireGuardPacket.DATA_HEADER_LEN;
+    }
     try {
-      long nonce = sendNonce++;
-      // Encrypt directly into the packet, behind its header.
-      byte[] packet =
-          WireGuardPacket.newDataPacket(
-              peerIndex, nonce, plaintext.length + NoiseHandshake.AEAD_TAG_LEN);
       NoiseHandshake.aeadChaCha20Seal(
-          sendKey,
-          nonce,
-          plaintext,
-          0,
-          plaintext.length,
-          null,
-          packet,
-          WireGuardPacket.DATA_HEADER_LEN);
-      return packet;
+          sendKey, counter, in, inOff, len, null, packet, WireGuardPacket.DATA_HEADER_LEN);
     } catch (InvalidCipherTextException e) {
       throw new IllegalStateException("cannot happen when encrypting", e);
     }
+    return packet;
   }
 
   /**
-   * @return the plaintext, or {@code null} if the packet is a replay or could not be authenticated.
+   * Decrypts the packet in place: the plaintext overwrites the ciphertext, i.e. it starts at {@link
+   * WireGuardPacket#DATA_HEADER_LEN} of {@code packet.packet}.
+   *
+   * @return the length of the plaintext, or -1 if the packet is a replay or could not be
+   *     authenticated (the packet may then have been overwritten).
    */
-  byte[] decrypt(WireGuardPacket.DataPacket packet) {
+  int decrypt(WireGuardPacket.DataPacket packet) {
     // Cheap pre-check before the AEAD; the authoritative check+mark follows after authentication.
     if (!replayWindow.willAccept(packet.counter)) {
       log.debug("SNAP decrypt: replayed or invalid counter {}", packet.counter);
-      return null;
+      return -1;
     }
-    byte[] result;
+    int len;
     try {
-      result =
+      len =
           NoiseHandshake.aeadChaCha20Open(
               recvKey,
               packet.counter,
               packet.packet,
               WireGuardPacket.DATA_HEADER_LEN,
               packet.ciphertextLength(),
-              null);
+              null,
+              packet.packet,
+              WireGuardPacket.DATA_HEADER_LEN);
     } catch (InvalidCipherTextException e) {
       log.debug("SNAP decrypt: AEAD failure (counter={})", packet.counter);
-      return null;
+      return -1;
     }
     // Only mark the counter as seen after successful authentication, otherwise forged packets
     // could advance the window.
@@ -111,8 +126,8 @@ final class SnapSession {
     // another thread cannot deliver it twice.
     if (!replayWindow.markReceived(packet.counter)) {
       log.debug("SNAP decrypt: replayed or invalid counter {}", packet.counter);
-      return null;
+      return -1;
     }
-    return result;
+    return len;
   }
 }

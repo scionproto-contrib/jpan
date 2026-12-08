@@ -352,6 +352,22 @@ TODO Snap
 - SNAP simplifications: the replay window synchronizes itself; removed unused crypto constants
   and helpers and the internal `BOOTSTRAP_SNAP` mode.
   [#351](https://github.com/scionproto-contrib/jpan/pull/351)
+- SNAP review fixes:
+  - SNAP control addresses from an insecure (plain http, non-loopback) endhost API are ignored;
+    an on-path attacker could replace them and receive the SNAP token. An explicitly configured
+    SNAP control address is still used. If SNAP is required and none is configured, this is an
+    error that says why.
+  - No PSK is used (all zeros), like scion-sdk; the PSK share of the identity registration is
+    ignored.
+  - A data plane address that cannot be resolved or is not IPv4 is a SNAP failure (in `auto`
+    mode: fallback to UDP) instead of a runtime exception at the first handshake.
+  - All advertised SNAP control addresses are tried, not only the first.
+  - Once the AA service has rejected the API key, `getToken()` does not ask it again either.
+  - Concurrent senders no longer serialize on encryption; fewer copies and allocations per packet.
+  - All tunnels share one keepalive thread and a pool for session renewals, instead of one thread
+    per tunnel.
+  - Docs: a new `ScionService` should not reuse a fixed local port of a previous one.
+  [#353](https://github.com/scionproto-contrib/jpan/pull/353)
 
 ## [0.8.2] - 2026-11-17
 

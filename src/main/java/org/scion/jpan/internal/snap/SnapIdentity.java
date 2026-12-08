@@ -25,11 +25,11 @@ import org.slf4j.LoggerFactory;
 
 /**
  * The client's static identity: a key pair that is generated once and reused across re-handshakes
- * and re-registrations, and the PSK share that the SNAP control plane returns when the public key
- * is registered. Like the Rust client's {@code SnapTunEndpoint}, all tunnels to a SNAP data plane
- * share one identity (see {@link SnapDataPlane}), so it is registered only once.
+ * and re-registrations, and whether the public key is registered with the SNAP control plane. Like
+ * the Rust client's {@code SnapTunEndpoint}, all tunnels to a SNAP data plane share one identity
+ * (see {@link SnapDataPlane}), so it is registered only once.
  *
- * <p>Without a control client, nothing is registered and the PSK is all zeros.
+ * <p>Without a control client, nothing is registered.
  */
 final class SnapIdentity {
 
@@ -55,9 +55,8 @@ final class SnapIdentity {
   // Serializes registrations; see ensureRegistered().
   private final ReentrantLock registrationLock = new ReentrantLock();
   private volatile boolean closed;
-  // PSK share from the last registration; null until registered. Replaced after a token renewal,
-  // see onTokenRenewed().
-  private volatile byte[] presharedKey;
+  // Whether the first registration succeeded.
+  private volatile boolean registered;
   // Whether the token was renewed since the last successful registration, i.e. the registration
   // should be repeated with the new token: a re-registration failed, or the token was renewed
   // while the first registration was in progress. See ensureRegistered().
@@ -96,8 +95,8 @@ final class SnapIdentity {
    * until their {@code cancel} is counted down.
    *
    * <p>If the identity is registered, but the registration is stale (see {@link #onTokenRenewed}),
-   * it is re-registered once, without backoff. If that fails, the current PSK is kept and the next
-   * call tries again.
+   * it is re-registered once, without backoff. If that fails, it stays registered (the previous
+   * registration may still be valid) and the next call tries again.
    *
    * @param cancel ends the backoff between attempts (or the wait for another caller) as soon as it
    *     is counted down
@@ -125,12 +124,9 @@ final class SnapIdentity {
   private boolean ensureRegisteredLocked(CountDownLatch cancel)
       throws SnapHandshakeException, InterruptedException {
     if (controlClient == null) {
-      if (presharedKey == null) {
-        presharedKey = new byte[32];
-      }
       return true;
     }
-    if (presharedKey != null) {
+    if (registered) {
       if (registrationStale) {
         reRegister("stale registration");
       }
@@ -141,7 +137,8 @@ final class SnapIdentity {
       try {
         // A token renewal during the call marks the registration stale again.
         registrationStale = false;
-        presharedKey = controlClient.registerSnapTunIdentity(staticPublic);
+        controlClient.registerSnapTunIdentity(staticPublic);
+        registered = true;
         log.debug("Registered identity");
         return true;
       } catch (ScionRuntimeException e) {
@@ -166,13 +163,6 @@ final class SnapIdentity {
   }
 
   /**
-   * @return the PSK share of the last registration; only valid after {@link #ensureRegistered}.
-   */
-  byte[] presharedKey() {
-    return presharedKey;
-  }
-
-  /**
    * Called (on the token source's thread) after the SNAP token has been renewed: re-registers the
    * (unchanged) static identity with the new token so that the registration on the SNAP control
    * plane stays valid.
@@ -183,14 +173,14 @@ final class SnapIdentity {
    *
    * <p>This deliberately does not take the registration lock: {@link #ensureRegistered} may hold it
    * during a whole backoff and must not delay (or be delayed by) the token source's thread. Only
-   * the PSK changes, and it is replaced atomically. If this races with a re-registration in {@link
+   * the registration is repeated. If this races with a re-registration in {@link
    * #ensureRegistered}, the worst case is one registration too many.
    */
   private void onTokenRenewed() {
     if (closed) {
       return;
     }
-    if (presharedKey == null) {
+    if (!registered) {
       // Not registered yet, or the first registration is in progress with the old token.
       registrationStale = true;
       return;
@@ -202,7 +192,7 @@ final class SnapIdentity {
   private void reRegister(String reason) {
     registrationStale = false;
     try {
-      presharedKey = controlClient.registerSnapTunIdentity(staticPublic);
+      controlClient.registerSnapTunIdentity(staticPublic);
       log.debug("Re-registered identity after {}", reason);
     } catch (RuntimeException e) {
       registrationStale = true;

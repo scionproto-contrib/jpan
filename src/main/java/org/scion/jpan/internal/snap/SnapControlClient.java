@@ -16,7 +16,10 @@ package org.scion.jpan.internal.snap;
 
 import com.google.protobuf.ByteString;
 import java.io.IOException;
+import java.net.Inet4Address;
 import java.net.InetSocketAddress;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import okhttp3.OkHttpClient;
 import org.scion.jpan.ScionRuntimeException;
@@ -43,20 +46,43 @@ public final class SnapControlClient {
   // Whether requests may be sent to baseUrl: only over https, or over http to a loopback address.
   private final boolean secureEndpoint;
 
-  public static SnapControlClient create(LocalAS localAS) {
-    String explicit = Config.getSnapControlPlaneAddress();
-    if (explicit != null && !explicit.isEmpty()) {
+  /**
+   * @return clients for the explicitly configured SNAP control service, or else for all that the
+   *     endhost API advertised, in order of preference; empty if there are none.
+   */
+  public static List<SnapControlClient> create(LocalAS localAS) {
+    if (Config.hasSnapControlPlaneAddress()) {
+      String explicit = Config.getSnapControlPlaneAddress();
       LOG.info("Using explicitly defined SNAP control service: {}", explicit);
-      return new SnapControlClient(explicit, localAS.getSnapTokenSource());
+      return Collections.singletonList(
+          new SnapControlClient(explicit, localAS.getSnapTokenSource()));
     }
+    List<SnapControlClient> clients = new ArrayList<>();
+    for (String address : localAS.getSnapControlAddresses()) {
+      clients.add(new SnapControlClient(address, localAS.getSnapTokenSource()));
+    }
+    return clients;
+  }
 
-    List<String> snapControlAddresses = localAS.getSnapControlAddresses();
-    if (snapControlAddresses.isEmpty()) {
-      return null;
+  /**
+   * Like a list of path services: the first control service that answers is used.
+   *
+   * @param clients the clients, in order of preference
+   * @return the data plane of the first client that returns one, or {@code null} if none does.
+   */
+  public static SnapDataPlane getDataPlane(List<SnapControlClient> clients) {
+    for (SnapControlClient client : clients) {
+      SnapDataPlane dataPlane = client.getDataPlane();
+      if (dataPlane != null) {
+        LOG.info(
+            "SNAP mode enabled: control={} dataplane={} snap_tun_control={}",
+            client.getUrl(),
+            dataPlane.getAddress(),
+            dataPlane.getSnapTunControlAddress());
+        return dataPlane;
+      }
     }
-    // TODO Only the first node is used; the others could serve as fallbacks.
-    String address = snapControlAddresses.get(0);
-    return new SnapControlClient(address, localAS.getSnapTokenSource());
+    return null;
   }
 
   /**
@@ -112,10 +138,9 @@ public final class SnapControlClient {
 
   /**
    * Registers the initiator's static key. The client does not contribute a PSK share (all zeros).
-   *
-   * @return the server's 32-byte PSK share; all zeros if the server does not use a PSK.
+   * Like the Rust client, the PSK share of the response is ignored, see {@link NoiseHandshake}.
    */
-  byte[] registerSnapTunIdentity(byte[] initiatorStaticX25519) {
+  void registerSnapTunIdentity(byte[] initiatorStaticX25519) {
     if (initiatorStaticX25519 == null || initiatorStaticX25519.length != 32) {
       throw new IllegalArgumentException("initiator static key must be 32 bytes");
     }
@@ -128,15 +153,8 @@ public final class SnapControlClient {
                   .setPskShare(ByteString.copyFrom(new byte[32]))
                   .build()
                   .toByteArray());
-      ControlService.RegisterSnapTunIdentityResponse parsed =
-          ControlService.RegisterSnapTunIdentityResponse.newBuilder()
-              .mergeFrom(responseBytes)
-              .build();
-      byte[] serverPsk = parsed.getPskShare().toByteArray();
-      if (serverPsk.length != 32) {
-        throw new IOException("server psk must be 32 bytes");
-      }
-      return serverPsk;
+      // Only checks that the response is well-formed.
+      ControlService.RegisterSnapTunIdentityResponse.parseFrom(responseBytes);
     } catch (IOException e) {
       throw new ScionRuntimeException("SNAP RegisterSnapTunIdentity failed", e);
     }
@@ -152,6 +170,11 @@ public final class SnapControlClient {
     return ProtoHttp.post(httpClient, baseUrl + path, requestBytes, tokenSource.getToken());
   }
 
+  /**
+   * @return the resolved IPv4 address of the data plane
+   * @throws IllegalArgumentException if the address is malformed, cannot be resolved, or is not
+   *     IPv4: the tunnel's channel is IPv4-only, and it could not reach such an address.
+   */
   static InetSocketAddress parseAddress(String hostPort) {
     int split = hostPort.lastIndexOf(':');
     if (split <= 0 || split >= hostPort.length() - 1) {
@@ -159,7 +182,14 @@ public final class SnapControlClient {
     }
     String host = hostPort.substring(0, split);
     int port = Integer.parseInt(hostPort.substring(split + 1));
-    return new InetSocketAddress(host, port);
+    InetSocketAddress address = new InetSocketAddress(host, port);
+    if (address.isUnresolved()) {
+      throw new IllegalArgumentException("cannot resolve SNAP data plane address " + hostPort);
+    }
+    if (!(address.getAddress() instanceof Inet4Address)) {
+      throw new IllegalArgumentException("SNAP data plane address is not IPv4: " + hostPort);
+    }
+    return address;
   }
 
   SnapTokenSource getTokenSource() {

@@ -17,6 +17,7 @@ package org.scion.jpan.internal.bootstrap;
 import java.io.IOException;
 import java.util.*;
 import java.util.stream.Collectors;
+import org.scion.jpan.Constants;
 import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.internal.snap.SnapTokenSource;
 import org.scion.jpan.internal.util.Config;
@@ -41,7 +42,8 @@ public class LocalAsFromPathService {
   public static LocalAS create(String pathService, SnapTokenSource tokenSource, TrcStore trcStore) {
     List<LocalAS.ServiceNode> snList = getServiceNodeList(pathService);
     String token = tokenSource == null ? null : tokenSource.getToken();
-    Underlays.ListUnderlaysResponse u = query(snList, pathService, token);
+    QueryResult result = query(snList, pathService, token);
+    Underlays.ListUnderlaysResponse u = result.response;
 
     // Note that the SNAP AS may be different from the expected local AS of a local ISP.
     List<Long> udpIsdAs =
@@ -73,7 +75,7 @@ public class LocalAsFromPathService {
         snList,
         Collections.emptyList(),
         brList,
-        getSnapControlAddresses(u),
+        getSnapControlAddresses(u, result.baseUrl),
         tokenSource,
         trcStore,
         udpIsdAs);
@@ -100,7 +102,18 @@ public class LocalAsFromPathService {
     return list;
   }
 
-  private static List<String> getSnapControlAddresses(Underlays.ListUnderlaysResponse u) {
+  /**
+   * The SNAP control addresses of a response that was not authenticated (plain http to a
+   * non-loopback address) are not used: an on-path attacker could replace them with a server of its
+   * own, which would then receive the SNAP token and could hand out its own data plane key. An
+   * explicitly configured SNAP control address is still used, see {@code
+   * SnapControlClient.create()}.
+   *
+   * @param baseUrl the URL of the endhost API that sent the response
+   * @throws ScionRuntimeException if the addresses are ignored, but SNAP is required and no SNAP
+   *     control service is configured explicitly
+   */
+  static List<String> getSnapControlAddresses(Underlays.ListUnderlaysResponse u, String baseUrl) {
     if (!u.hasSnap()) {
       LOG.debug("ListUnderlays response has no snap field");
       return Collections.emptyList();
@@ -115,6 +128,21 @@ public class LocalAsFromPathService {
     }
     if (snaps.isEmpty()) {
       LOG.debug("ListUnderlays snap field present but snap list is empty");
+    } else if (!HttpEndpoint.isSecure(baseUrl)) {
+      if (Config.getUnderlayMode() == Config.UnderlayMode.SNAP
+          && !Config.hasSnapControlPlaneAddress()) {
+        throw new ScionRuntimeException(
+            "SNAP is required, but the SNAP control addresses of the endhost API "
+                + baseUrl
+                + " are ignored because it does not use https. Use an https endhost API or set the"
+                + " SNAP control service explicitly ("
+                + Constants.ENV_SNAP_CONTROL_PLANE
+                + " / "
+                + Constants.PROPERTY_SNAP_CONTROL_PLANE
+                + ").");
+      }
+      LOG.warn("Ignoring SNAP control addresses from insecure (non-https) endhost API {}", baseUrl);
+      return Collections.emptyList();
     }
     return snaps;
   }
@@ -130,7 +158,7 @@ public class LocalAsFromPathService {
     return snap.getIsdAsesList().stream().distinct().collect(Collectors.toList());
   }
 
-  private static Underlays.ListUnderlaysResponse query(
+  private static QueryResult query(
       List<LocalAS.ServiceNode> nodes, String in, String apiAuthToken) {
     for (LocalAS.ServiceNode node : nodes) {
       try {
@@ -143,8 +171,7 @@ public class LocalAsFromPathService {
     throw new ScionRuntimeException("Path services unreachable: " + in);
   }
 
-  private static Underlays.ListUnderlaysResponse query(String apiAddress, String apiAuthToken)
-      throws IOException {
+  private static QueryResult query(String apiAddress, String apiAuthToken) throws IOException {
     String baseUrl = HttpEndpoint.normalizeBaseUrl(apiAddress, "http");
     byte[] response =
         ProtoHttp.post(
@@ -152,6 +179,18 @@ public class LocalAsFromPathService {
             baseUrl + "/scion.endhost.v1.UnderlayService/ListUnderlays",
             Underlays.ListUnderlaysRequest.getDefaultInstance().toByteArray(),
             ProtoHttp.tokenIfSecure(baseUrl, apiAuthToken));
-    return Underlays.ListUnderlaysResponse.newBuilder().mergeFrom(response).build();
+    return new QueryResult(
+        Underlays.ListUnderlaysResponse.newBuilder().mergeFrom(response).build(), baseUrl);
+  }
+
+  private static final class QueryResult {
+    final Underlays.ListUnderlaysResponse response;
+    // The endhost API that sent the response.
+    final String baseUrl;
+
+    QueryResult(Underlays.ListUnderlaysResponse response, String baseUrl) {
+      this.response = response;
+      this.baseUrl = baseUrl;
+    }
   }
 }

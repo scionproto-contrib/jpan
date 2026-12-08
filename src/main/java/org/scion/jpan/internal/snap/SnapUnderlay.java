@@ -71,9 +71,7 @@ public final class SnapUnderlay implements Underlay {
   @Override
   public int send(ByteBuffer buffer, Path path) throws IOException {
     // All packets go through the tunnel, regardless of the path's first hop.
-    byte[] scionPacket = new byte[buffer.remaining()];
-    buffer.get(scionPacket);
-    return tunnel.sendPacket(scionPacket);
+    return tunnel.sendPacket(buffer);
   }
 
   @Override
@@ -121,6 +119,12 @@ public final class SnapUnderlay implements Underlay {
   /**
    * Not necessary for SNAP, and binding may actually fail because SNAP needs some time to free up
    * previously used ports.
+   *
+   * <p>The data plane ties a local socket address to the static identity that first used it. All
+   * channels of one {@code ScionService} share an identity, but a new service has a new one: if it
+   * binds a fixed local port that a previous service used, the data plane does not answer its
+   * handshakes until the tunnel of the old identity expires, which takes several minutes. Use a new
+   * (e.g. ephemeral) port, or keep the service.
    */
   @Override
   public boolean usesPortRange() {
@@ -133,13 +137,19 @@ public final class SnapUnderlay implements Underlay {
   }
 
   /**
-   * Ensures the handshake has completed and returns the SNAP-assigned source address.
+   * Returns the SNAP-assigned source address; performs the first handshake if necessary.
    *
    * @throws IOException if the handshake failed or the tunnel has been closed, see {@link
    *     SnapTunnel#ensureUsableSession()}.
    */
   @Override
   public InetSocketAddress sourceAddress(Path path) throws IOException {
+    // The address never changes once assigned (a re-handshake that changes it closes the tunnel),
+    // and send() checks the session anyway.
+    InetSocketAddress address = tunnel.localTunnelAddress();
+    if (address != null) {
+      return address;
+    }
     tunnel.ensureUsableSession();
     return tunnel.localTunnelAddress();
   }
