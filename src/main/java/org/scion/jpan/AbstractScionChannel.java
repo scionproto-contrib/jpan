@@ -461,7 +461,6 @@ abstract class AbstractScionChannel<C extends AbstractScionChannel<?>> implement
   protected ResponsePath receiveFromChannel(ByteBuffer buffer, int expectedHdrTypeId)
       throws IOException {
     ensureBound();
-    underlay.onBound(); // This can be necessary after having called disconnect()
     while (true) {
       buffer.clear();
       InetSocketAddress srcAddress = receiveUnderlay(buffer);

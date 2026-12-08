@@ -36,7 +36,12 @@ final class WireGuardPacket {
   private WireGuardPacket() {}
 
   static int packetType(byte[] packet) {
-    if (packet.length < 4) {
+    return packetType(packet, packet.length);
+  }
+
+  /** The type of the datagram in {@code packet[0, length)}, or -1 if it is too short. */
+  static int packetType(byte[] packet, int length) {
+    if (length < 4) {
       return -1;
     }
     return ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN).getInt();
@@ -105,20 +110,21 @@ final class WireGuardPacket {
   }
 
   /**
+   * @param packet the datagram in {@code packet[0, length)}
    * @return the parsed header; the ciphertext is not copied, see {@link DataPacket#packet}.
    */
-  static DataPacket parseDataPacket(byte[] packet) {
-    if (packet.length < DATA_HEADER_LEN) {
+  static DataPacket parseDataPacket(byte[] packet, int length) {
+    if (length < DATA_HEADER_LEN) {
       return null;
     }
-    ByteBuffer in = ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN);
+    ByteBuffer in = ByteBuffer.wrap(packet, 0, length).order(ByteOrder.LITTLE_ENDIAN);
     int type = in.getInt();
     if (type != TYPE_DATA) {
       return null;
     }
     int receiverIndex = in.getInt();
     long counter = in.getLong();
-    return new DataPacket(receiverIndex, counter, packet);
+    return new DataPacket(receiverIndex, counter, packet, length);
   }
 
   /**
@@ -185,17 +191,19 @@ final class WireGuardPacket {
   static final class DataPacket {
     final int receiverIndex;
     final long counter;
-    // The whole packet; the ciphertext starts at DATA_HEADER_LEN.
+    // The datagram is packet[0, length); the ciphertext starts at DATA_HEADER_LEN.
     final byte[] packet;
+    final int length;
 
-    DataPacket(int receiverIndex, long counter, byte[] packet) {
+    DataPacket(int receiverIndex, long counter, byte[] packet, int length) {
       this.receiverIndex = receiverIndex;
       this.counter = counter;
       this.packet = packet;
+      this.length = length;
     }
 
     int ciphertextLength() {
-      return packet.length - DATA_HEADER_LEN;
+      return length - DATA_HEADER_LEN;
     }
   }
 }

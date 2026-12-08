@@ -71,9 +71,7 @@ public final class SnapUnderlay implements Underlay {
   @Override
   public int send(ByteBuffer buffer, Path path) throws IOException {
     // All packets go through the tunnel, regardless of the path's first hop.
-    byte[] scionPacket = new byte[buffer.remaining()];
-    buffer.get(scionPacket);
-    return tunnel.sendPacket(scionPacket);
+    return tunnel.sendPacket(buffer);
   }
 
   @Override
@@ -139,13 +137,19 @@ public final class SnapUnderlay implements Underlay {
   }
 
   /**
-   * Ensures the handshake has completed and returns the SNAP-assigned source address.
+   * Returns the SNAP-assigned source address; performs the first handshake if necessary.
    *
    * @throws IOException if the handshake failed or the tunnel has been closed, see {@link
    *     SnapTunnel#ensureUsableSession()}.
    */
   @Override
   public InetSocketAddress sourceAddress(Path path) throws IOException {
+    // The address never changes once assigned (a re-handshake that changes it closes the tunnel),
+    // and send() checks the session anyway.
+    InetSocketAddress address = tunnel.localTunnelAddress();
+    if (address != null) {
+      return address;
+    }
     tunnel.ensureUsableSession();
     return tunnel.localTunnelAddress();
   }
