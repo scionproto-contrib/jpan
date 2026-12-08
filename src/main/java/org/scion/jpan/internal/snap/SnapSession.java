@@ -32,11 +32,11 @@ final class SnapSession {
   private final byte[] sendKey;
   private final byte[] recvKey;
   final InetSocketAddress localTunnelAddress;
-  final long establishedAtNanos;
+  private final long establishedAtNanos;
   // Guarded by `this`.
   private long sendNonce;
-  // Each session has its own counter space, hence its own replay window. It is guarded by its own
-  // monitor, so that decrypting never waits for encrypting.
+  // Each session has its own counter space, hence its own replay window. It has its own monitor,
+  // so that decrypting never waits for encrypting.
   private final ReplayWindow replayWindow = new ReplayWindow();
 
   SnapSession(int localIndex, int peerIndex, NoiseHandshake.Keys keys, long establishedAtNanos) {
@@ -87,7 +87,7 @@ final class SnapSession {
    */
   byte[] decrypt(WireGuardPacket.DataPacket packet) {
     // Cheap pre-check before the AEAD; the authoritative check+mark follows after authentication.
-    if (!replayWindowWillAccept(packet.counter)) {
+    if (!replayWindow.willAccept(packet.counter)) {
       log.debug("SNAP decrypt: replayed or invalid counter {}", packet.counter);
       return null;
     }
@@ -109,22 +109,10 @@ final class SnapSession {
     // could advance the window.
     // markReceived() re-checks atomically, so a concurrent decrypt() of the same packet on
     // another thread cannot deliver it twice.
-    if (!replayWindowMarkReceived(packet.counter)) {
+    if (!replayWindow.markReceived(packet.counter)) {
       log.debug("SNAP decrypt: replayed or invalid counter {}", packet.counter);
       return null;
     }
     return result;
-  }
-
-  private boolean replayWindowWillAccept(long counter) {
-    synchronized (replayWindow) {
-      return replayWindow.willAccept(counter);
-    }
-  }
-
-  private boolean replayWindowMarkReceived(long counter) {
-    synchronized (replayWindow) {
-      return replayWindow.markReceived(counter);
-    }
   }
 }

@@ -26,7 +26,7 @@ import java.util.Arrays;
  *
  * <p>Usage: call {@link #willAccept} before decrypting (cheap pre-check), and {@link #markReceived}
  * only AFTER the packet has been successfully authenticated, so that forged packets cannot advance
- * the window. Not thread-safe; callers must synchronize.
+ * the window. Thread-safe.
  */
 final class ReplayWindow {
 
@@ -45,7 +45,7 @@ final class ReplayWindow {
   private long next;
 
   /** Returns true if {@code counter} has not been seen yet and is not too old. */
-  boolean willAccept(long counter) {
+  synchronized boolean willAccept(long counter) {
     if (Long.compareUnsigned(counter, REJECT_AFTER_MESSAGES) >= 0) {
       return false;
     }
@@ -64,7 +64,7 @@ final class ReplayWindow {
    *
    * @return false if the counter must be rejected (duplicate, too old or too large)
    */
-  boolean markReceived(long counter) {
+  synchronized boolean markReceived(long counter) {
     if (Long.compareUnsigned(counter, REJECT_AFTER_MESSAGES) >= 0) {
       return false;
     }

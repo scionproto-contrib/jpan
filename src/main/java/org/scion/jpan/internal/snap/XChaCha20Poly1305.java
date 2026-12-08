@@ -32,9 +32,8 @@ import org.bouncycastle.crypto.params.KeyParameter;
  */
 public final class XChaCha20Poly1305 {
 
-  public static final int KEY_LEN = 32;
-  public static final int NONCE_LEN = 24;
-  public static final int TAG_LEN = 16;
+  private static final int KEY_LEN = 32;
+  private static final int NONCE_LEN = 24;
 
   private static final int[] SIGMA = {0x61707865, 0x3320646e, 0x79622d32, 0x6b206574};
 
