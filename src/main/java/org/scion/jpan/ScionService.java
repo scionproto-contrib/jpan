@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.util.*;
+import java.util.stream.Collectors;
 import org.scion.jpan.internal.*;
 import org.scion.jpan.internal.bootstrap.DNSHelper;
 import org.scion.jpan.internal.bootstrap.EndhostApiDiscoveryClient;
@@ -111,8 +112,16 @@ public class ScionService {
         LocalAS snapOrUdpAS = ScionBootstrapper.fromPathService(addressOrHost, tokenSource);
         SnapDataPlane snapDataPlane = initializeSnapDataPlaneIfEnabled(snapOrUdpAS);
         // In "auto" mode without SNAP data plane, the ISD-AS of the SNAP entry would be wrong.
-        localAS = checkStartShim(snapDataPlane == null ? snapOrUdpAS.withoutSnap() : snapOrUdpAS);
-        PathServiceRpc pathService = PathServiceRpc.create(localAS);
+        PathServiceRpc pathService;
+        try {
+          localAS = checkStartShim(snapDataPlane == null ? snapOrUdpAS.withoutSnap() : snapOrUdpAS);
+          pathService = PathServiceRpc.create(localAS);
+        } catch (RuntimeException e) {
+          if (snapDataPlane != null) {
+            snapDataPlane.close();
+          }
+          throw e;
+        }
         return builder
             .localAs(localAS)
             .pathService(pathService)
@@ -157,25 +166,32 @@ public class ScionService {
       return null;
     }
     boolean isSnapRequired = Config.getUnderlayMode() == Config.UnderlayMode.SNAP;
-    SnapControlClient snapControlClient = SnapControlClient.create(localAS);
-    if (snapControlClient == null) {
+    List<SnapControlClient> controlClients = SnapControlClient.create(localAS);
+    if (controlClients.isEmpty()) {
       if (isSnapRequired) {
         throw new ScionRuntimeException("No SNAP control endpoint is available");
       }
       return null;
     }
-    SnapDataPlane dataPlane = snapControlClient.getDataPlane();
+    // Like a list of path services: the first one that answers is used.
+    SnapDataPlane dataPlane = null;
+    for (SnapControlClient client : controlClients) {
+      dataPlane = client.getDataPlane();
+      if (dataPlane != null) {
+        LOG.info(
+            "SNAP mode enabled: control={} dataplane={} snap_tun_control={}",
+            client.getUrl(),
+            dataPlane.getAddress(),
+            dataPlane.getSnapTunControlAddress());
+        break;
+      }
+    }
     if (dataPlane == null && isSnapRequired) {
       throw new ScionRuntimeException(
           "SNAP is required, but the SNAP data plane address could not be retrieved from "
-              + snapControlClient.getUrl());
-    }
-    if (dataPlane != null) {
-      LOG.info(
-          "SNAP mode enabled: control={} dataplane={} snap_tun_control={}",
-          snapControlClient.getUrl(),
-          dataPlane.getAddress(),
-          dataPlane.getSnapTunControlAddress());
+              + controlClients.stream()
+                  .map(SnapControlClient::getUrl)
+                  .collect(Collectors.toList()));
     }
     return dataPlane;
   }

@@ -571,13 +571,11 @@ final class SnapTunnel {
   /** Builds a fresh handshake initiation with a new sender index and ephemeral key. */
   private NoiseHandshake.Initiation buildHandshakeInit() throws SnapHandshakeException {
     try {
-      // The PSK may change meanwhile (token renewal); the init remembers the one it was built with.
       return NoiseHandshake.createInitiation(
           incrementLocalIndex(),
           peerStatic,
           identity.staticPrivate,
           identity.staticPublic,
-          identity.presharedKey(),
           validCookie(),
           random);
     } catch (InvalidCipherTextException e) {
@@ -607,8 +605,8 @@ final class SnapTunnel {
 
   /**
    * @return the authenticated response, or {@code null} if it could not be authenticated, e.g. a
-   *     forged response or a wrong server key or PSK. Like WireGuard, such responses are dropped:
-   *     the handshake keeps waiting and eventually times out.
+   *     forged response or a wrong server key. Like WireGuard, such responses are dropped: the
+   *     handshake keeps waiting and eventually times out.
    */
   private AuthenticatedResponse authenticate(
       NoiseHandshake.Initiation init, WireGuardPacket.HandshakeResponse response) {

@@ -78,6 +78,13 @@ class SnapControlClientWhiteboxTest {
     assertThrows(IllegalArgumentException.class, () -> SnapControlClient.parseAddress(input));
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"[::1]:1234", "no-such-host.invalid:1234"})
+  void parseAddress_ipv6OrUnresolved_throwsIllegalArgumentException(String input) {
+    // The tunnel's channel is IPv4-only and could not send to either address.
+    assertThrows(IllegalArgumentException.class, () -> SnapControlClient.parseAddress(input));
+  }
+
   // -------------------------------------------------------------------------
   // TLS: certificate chain and host verification over a genuine TLS connection
   // -------------------------------------------------------------------------
@@ -223,11 +230,12 @@ class SnapControlClientWhiteboxTest {
     assertThrows(ScionRuntimeException.class, () -> client.registerSnapTunIdentity(new byte[32]));
   }
 
-  @Test
-  void registerSnapTunIdentity_serverReturnsNonZeroPsk_returnsThatPsk() throws Exception {
-    // MockSnapService (used by every other SNAP test) always returns an all-zero PSK share, so
-    // this "the server actually assigns a real PSK" branch is otherwise never exercised.
-    byte[] serverPsk = new byte[32];
+  @ParameterizedTest
+  @ValueSource(ints = {32, 10})
+  void registerSnapTunIdentity_serverReturnsPskShare_isIgnored(int pskLength) throws Exception {
+    // Like the Rust client, the PSK share is ignored (no PSK is used), also a malformed one.
+    // MockSnapService (used by every other SNAP test) always returns an all-zero PSK share.
+    byte[] serverPsk = new byte[pskLength];
     Arrays.fill(serverPsk, (byte) 0x42);
     ControlService.RegisterSnapTunIdentityResponse response =
         ControlService.RegisterSnapTunIdentityResponse.newBuilder()
@@ -237,22 +245,7 @@ class SnapControlClientWhiteboxTest {
 
     SnapControlClient client = new SnapControlClient(url, null);
 
-    byte[] returnedPsk = client.registerSnapTunIdentity(new byte[32]);
-
-    assertArrayEquals(serverPsk, returnedPsk);
-  }
-
-  @Test
-  void registerSnapTunIdentity_malformedResponsePskLength_throws() throws Exception {
-    ControlService.RegisterSnapTunIdentityResponse malformed =
-        ControlService.RegisterSnapTunIdentityResponse.newBuilder()
-            .setPskShare(ByteString.copyFrom(new byte[10])) // must be 32 bytes
-            .build();
-    String url = startServer(protoResponse(malformed.toByteArray()));
-
-    SnapControlClient client = new SnapControlClient(url, null);
-
-    assertThrows(ScionRuntimeException.class, () -> client.registerSnapTunIdentity(new byte[32]));
+    assertDoesNotThrow(() -> client.registerSnapTunIdentity(new byte[32]));
   }
 
   // -------------------------------------------------------------------------

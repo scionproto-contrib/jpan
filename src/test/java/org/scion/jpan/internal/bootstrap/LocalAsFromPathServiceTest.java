@@ -188,6 +188,28 @@ class LocalAsFromPathServiceTest {
     assertEquals(Collections.singletonList(UDP_ISD_AS), localAS.getIsdAses());
   }
 
+  @Test
+  void getSnapControlAddresses_secureEndhostApi_usesAdvertisedAddresses() {
+    Underlays.ListUnderlaysResponse response =
+        Underlays.ListUnderlaysResponse.newBuilder().setSnap(snapUnderlayWithOneNode()).build();
+    for (String url : new String[] {"https://endhost.example.com", "http://127.0.0.1:8080"}) {
+      assertEquals(
+          Collections.singletonList("https://snap.example.com:5001"),
+          LocalAsFromPathService.getSnapControlAddresses(response, url),
+          url);
+    }
+  }
+
+  @Test
+  void getSnapControlAddresses_insecureEndhostApi_ignoresAdvertisedAddresses() {
+    // An on-path attacker could replace them: they would receive the SNAP token.
+    Underlays.ListUnderlaysResponse response =
+        Underlays.ListUnderlaysResponse.newBuilder().setSnap(snapUnderlayWithOneNode()).build();
+    for (String url : new String[] {"http://192.0.2.1:8080", "http://endhost.example.com"}) {
+      assertTrue(LocalAsFromPathService.getSnapControlAddresses(response, url).isEmpty(), url);
+    }
+  }
+
   private static Underlays.UdpUnderlay udpUnderlayWithOneRouter() {
     return Underlays.UdpUnderlay.newBuilder()
         .addRouters(
