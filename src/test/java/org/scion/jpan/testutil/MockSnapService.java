@@ -24,11 +24,17 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.channels.ClosedChannelException;
 import java.nio.channels.DatagramChannel;
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.bouncycastle.crypto.InvalidCipherTextException;
 import org.bouncycastle.crypto.digests.Blake2sDigest;
@@ -146,6 +152,8 @@ public class MockSnapService implements AutoCloseable {
     }
   }
 
+  private static final byte[] LABEL_MAC1 = "mac1----".getBytes(StandardCharsets.US_ASCII);
+
   private final X25519PrivateKeyParameters staticPrivate;
   private final byte[] staticPublic;
   private final DatagramChannel dataplaneChannel;
@@ -188,6 +196,15 @@ public class MockSnapService implements AutoCloseable {
   private final AtomicInteger handshakeInitsToDrop = new AtomicInteger();
   private final AtomicInteger forgedResponsesRemaining = new AtomicInteger();
   private volatile boolean forgeLowOrderEphemeral;
+  private final AtomicInteger badMac1ResponsesRemaining = new AtomicInteger();
+  private volatile long responseDelayMillis;
+  private ScheduledExecutorService responseDelayExecutor;
+  // Like a real data plane: the last TAI64N timestamp of each client static key. An init that is
+  // not newer is dropped.
+  private final Map<String, byte[]> lastTimestamps = new ConcurrentHashMap<>();
+  private final AtomicInteger rejectedInitCount = new AtomicInteger();
+  // The client static public key of the last handshake init, for mac1 of forged responses.
+  private volatile byte[] lastClientStatic;
   private final List<Integer> handshakeInitSenderIndices = new CopyOnWriteArrayList<>();
   // WireGuard keepalives (data packets with empty plaintext) received from the client. Like a real
   // SNAP data plane, the mock consumes these instead of relaying them.
@@ -332,6 +349,21 @@ public class MockSnapService implements AutoCloseable {
     forgedResponsesRemaining.set(count);
   }
 
+  /** Sends the next {@code count} handshake responses with an invalid mac1. */
+  public void sendResponsesWithBadMac1(int count) {
+    badMac1ResponsesRemaining.set(count);
+  }
+
+  /** Delays every handshake response, e.g. until after the client has retransmitted its init. */
+  public void setHandshakeResponseDelayMillis(long millis) {
+    responseDelayMillis = millis;
+  }
+
+  /** Handshake inits that were dropped because of an invalid mac1 or an old timestamp. */
+  public int getRejectedInitCount() {
+    return rejectedInitCount.get();
+  }
+
   /** The sender indices of all handshake initiations received, in order. */
   public List<Integer> getHandshakeInitSenderIndices() {
     return new ArrayList<>(handshakeInitSenderIndices);
@@ -402,6 +434,15 @@ public class MockSnapService implements AutoCloseable {
               log.debug("Dropping SNAP handshake init from {}", sender);
               continue;
             }
+            // Like WireGuard, mac1 is checked first, also before a cookie reply.
+            if (packet.length != 148
+                || !Arrays.equals(
+                    b2sKeyedMac16(b2sHash(LABEL_MAC1, staticPublic), Arrays.copyOf(packet, 116)),
+                    Arrays.copyOfRange(packet, 116, 132))) {
+              log.warn("MockSnapService: dropping handshake init with invalid mac1");
+              rejectedInitCount.incrementAndGet();
+              continue;
+            }
           }
           if (type == TYPE_HANDSHAKE_INIT && underLoad && !hasValidMac2(packet, sender)) {
             byte[] cookieReply = buildCookieReply(packet, sender);
@@ -420,8 +461,10 @@ public class MockSnapService implements AutoCloseable {
             if (response != null) {
               clientAddress = sender;
               handshakeCount.incrementAndGet();
-              dataplaneChannel.send(ByteBuffer.wrap(response), sender);
-              log.debug("Sent SNAP handshake response to {}", sender);
+              if (badMac1ResponsesRemaining.getAndUpdate(n -> n > 0 ? n - 1 : 0) > 0) {
+                response[80] ^= 1;
+              }
+              sendResponse(response, sender);
             }
           } else if (type == TYPE_DATA && hasSession()) {
             byte[] reply = relayToNetwork(packet);
@@ -443,15 +486,49 @@ public class MockSnapService implements AutoCloseable {
   }
 
   /** A response with the same header as the real one, but a garbage (or low-order) payload. */
+  private void sendResponse(byte[] response, InetSocketAddress client) throws IOException {
+    long delay = responseDelayMillis;
+    if (delay <= 0) {
+      dataplaneChannel.send(ByteBuffer.wrap(response), client);
+      log.debug("Sent SNAP handshake response to {}", client);
+      return;
+    }
+    synchronized (this) {
+      if (responseDelayExecutor == null) {
+        responseDelayExecutor = Executors.newSingleThreadScheduledExecutor();
+      }
+      responseDelayExecutor.schedule(
+          () -> {
+            try {
+              dataplaneChannel.send(ByteBuffer.wrap(response), client);
+            } catch (IOException e) {
+              log.debug("Failed to send delayed SNAP handshake response: {}", e.getMessage());
+            }
+          },
+          delay,
+          TimeUnit.MILLISECONDS);
+    }
+  }
+
+  /**
+   * A forged response: the ephemeral key and the encrypted address are garbage. The mac1 is valid,
+   * so that the client has to authenticate it (mac1 only needs the client's public key).
+   */
   private byte[] forgeResponse(byte[] realResponse) {
     byte[] forged = realResponse.clone();
-    byte[] payload = new byte[forged.length - 12];
+    byte[] payload = new byte[68];
     new SecureRandom().nextBytes(payload);
     if (forgeLowOrderEphemeral) {
       Arrays.fill(payload, 0, 32, (byte) 0);
     }
     System.arraycopy(payload, 0, forged, 12, payload.length);
+    setResponseMac1(forged, lastClientStatic);
     return forged;
+  }
+
+  private static void setResponseMac1(byte[] response, byte[] clientStatic) {
+    byte[] mac1 = b2sKeyedMac16(b2sHash(LABEL_MAC1, clientStatic), Arrays.copyOf(response, 80));
+    System.arraycopy(mac1, 0, response, 80, 16);
   }
 
   private byte[] processHandshakeInit(byte[] packet) {
@@ -486,11 +563,23 @@ public class MockSnapService implements AutoCloseable {
       byte[] csPub = aeadOpen(key, 0, encStatic, hash, 32);
       hash = b2sHash(hash, encStatic); // H3
 
-      // Advance chain key past the timestamp (no need to decrypt it).
+      // Decrypt the timestamp. Like a real data plane, it must be newer than the last one of this
+      // client static key (big-endian TAI64N, so a byte-wise comparison suffices).
       X25519PublicKeyParameters csPubKey = new X25519PublicKeyParameters(csPub, 0);
       temp = b2sHmac(ck, dh(staticPrivate, csPubKey));
       ck = b2sHmac(temp, new byte[] {0x01}); // CK3
+      key = b2sHmac2(temp, ck, new byte[] {0x02});
+      byte[] timestamp = aeadOpen(key, 0, encTimestamp, hash, 12);
       hash = b2sHash(hash, encTimestamp); // H4
+      String clientKey = Arrays.toString(csPub);
+      byte[] last = lastTimestamps.get(clientKey);
+      if (last != null && compareUnsigned(timestamp, last) <= 0) {
+        log.warn("MockSnapService: dropping handshake init with an old timestamp");
+        rejectedInitCount.incrementAndGet();
+        return null;
+      }
+      lastTimestamps.put(clientKey, timestamp);
+      lastClientStatic = csPub;
 
       // Generate the responder's ephemeral key pair.
       SecureRandom rng = new SecureRandom();
@@ -527,7 +616,8 @@ public class MockSnapService implements AutoCloseable {
       out.putInt(senderIndex);
       out.put(erPub);
       out.put(encSockAddr);
-      // remaining 32 bytes stay zero (MACs not used in this SNAP variant)
+      // mac1 = MAC(HASH(LABEL_MAC1 || initiator.static_public), msg[0:offsetof(mac1)]); mac2 = 0
+      setResponseMac1(response, csPub);
 
       // Derive the data-plane transport keys (Noise "split"): both sides compute the same temp1
       // from ck (CK7), then k1/k2 -- the initiator (client) takes k1 as its send key and k2 as its
@@ -736,6 +826,11 @@ public class MockSnapService implements AutoCloseable {
   @Override
   public void close() {
     running = false;
+    synchronized (this) {
+      if (responseDelayExecutor != null) {
+        responseDelayExecutor.shutdownNow();
+      }
+    }
     try {
       dataplaneChannel.close();
     } catch (IOException e) {
@@ -948,6 +1043,16 @@ public class MockSnapService implements AutoCloseable {
     byte[] out = new byte[32];
     hmac.doFinal(out, 0);
     return out;
+  }
+
+  private static int compareUnsigned(byte[] a, byte[] b) {
+    for (int i = 0; i < a.length; i++) {
+      int c = Integer.compare(a[i] & 0xff, b[i] & 0xff);
+      if (c != 0) {
+        return c;
+      }
+    }
+    return 0;
   }
 
   private static byte[] b2sKeyedMac16(byte[] key, byte[] data) {

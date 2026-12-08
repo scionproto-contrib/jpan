@@ -18,6 +18,7 @@ import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
@@ -131,22 +132,22 @@ final class NoiseHandshake {
 
     byte[] temp = b2sHmac(chainingKey, diffieHellman(ephemeralPrivate, peerStaticPublic));
     chainingKey = b2sHmac(temp, new byte[] {0x01});
-    byte[] key = b2sHmac2(temp, chainingKey, new byte[] {0x02});
+    byte[] key = b2sHmac(temp, chainingKey, new byte[] {0x02});
     byte[] encryptedStatic = aeadChaCha20Seal(key, 0, localStaticPublic, hash);
 
     hash = b2sHash(hash, encryptedStatic);
     temp = b2sHmac(chainingKey, diffieHellman(localStaticPrivate, peerStaticPublic));
     chainingKey = b2sHmac(temp, new byte[] {0x01});
-    key = b2sHmac2(temp, chainingKey, new byte[] {0x02});
+    key = b2sHmac(temp, chainingKey, new byte[] {0x02});
     byte[] encryptedTimestamp = aeadChaCha20Seal(key, 0, tai64nStamp(), hash);
 
     hash = b2sHash(hash, encryptedTimestamp);
 
     byte[] noisePayload = new byte[108];
     ByteBuffer.wrap(noisePayload).put(ephemeralPublic).put(encryptedStatic).put(encryptedTimestamp);
-    byte[] mac1 = computeMac1(peerStatic, localIndex, noisePayload);
-    byte[] packet =
-        WireGuardPacket.buildHandshakeInit(localIndex, noisePayload, mac1, new byte[16]);
+    byte[] packet = WireGuardPacket.buildHandshakeInit(localIndex, noisePayload);
+    byte[] mac1 = computeMac1(packet, peerStatic);
+    System.arraycopy(mac1, 0, packet, packet.length - 32, 16);
     setMac2(packet, cookie);
     return new Initiation(
         localIndex, ephemeralPrivate, chainingKey, hash, packet, mac1, presharedKey);
@@ -180,16 +181,18 @@ final class NoiseHandshake {
     chainingKey = b2sHmac(temp, new byte[] {0x01});
     temp = b2sHmac(chainingKey, init.presharedKey);
     chainingKey = b2sHmac(temp, new byte[] {0x01});
-    byte[] temp2 = b2sHmac2(temp, chainingKey, new byte[] {0x02});
-    byte[] key = b2sHmac2(temp, temp2, new byte[] {0x03});
+    byte[] temp2 = b2sHmac(temp, chainingKey, new byte[] {0x02});
+    byte[] key = b2sHmac(temp, temp2, new byte[] {0x03});
     hash = b2sHash(hash, temp2);
 
-    byte[] assignedSockAddr = aeadChaCha20Open(key, 0, responseSocketAddrCipher, hash);
+    byte[] assignedSockAddr =
+        aeadChaCha20Open(
+            key, 0, responseSocketAddrCipher, 0, responseSocketAddrCipher.length, hash);
     InetSocketAddress assignedAddress = WireGuardPacket.parseSocketAddress(assignedSockAddr);
 
     byte[] temp1 = b2sHmac(chainingKey, new byte[0]);
     byte[] sendKey = b2sHmac(temp1, new byte[] {0x01});
-    byte[] recvKey = b2sHmac2(temp1, sendKey, new byte[] {0x02});
+    byte[] recvKey = b2sHmac(temp1, sendKey, new byte[] {0x02});
     return new Keys(sendKey, recvKey, assignedAddress);
   }
 
@@ -219,16 +222,22 @@ final class NoiseHandshake {
     return XChaCha20Poly1305.open(key, reply.nonce, reply.encryptedCookie, mac1);
   }
 
-  private static byte[] computeMac1(byte[] peerStatic, int senderIndex, byte[] noisePayload) {
-    byte[] packetWithoutMac = new byte[8 + noisePayload.length];
-    ByteBuffer.wrap(packetWithoutMac)
-        .order(ByteOrder.LITTLE_ENDIAN)
-        .putInt(WireGuardPacket.TYPE_HANDSHAKE_INIT)
-        .putInt(senderIndex)
-        .put(noisePayload);
+  /**
+   * @param message a handshake message
+   * @param receiverStaticPublic the static public key of the receiver of the message
+   * @return whether mac1 = MAC(HASH(LABEL_MAC1 || receiver.static_public), msg[0:offsetof(mac1)])
+   */
+  static boolean hasValidMac1(byte[] message, byte[] receiverStaticPublic) {
+    int mac1Offset = message.length - 32;
+    return MessageDigest.isEqual(
+        computeMac1(message, receiverStaticPublic),
+        Arrays.copyOfRange(message, mac1Offset, mac1Offset + 16));
+  }
 
-    byte[] mac1Key = b2sHash(LABEL_MAC1, peerStatic);
-    return b2sKeyedMac16(mac1Key, packetWithoutMac);
+  /** mac1 = MAC(HASH(LABEL_MAC1 || receiver.static_public), msg[0:offsetof(mac1)]). */
+  private static byte[] computeMac1(byte[] message, byte[] receiverStaticPublic) {
+    byte[] key = b2sHash(LABEL_MAC1, receiverStaticPublic);
+    return b2sKeyedMac16(key, Arrays.copyOf(message, message.length - 32));
   }
 
   private static byte[] diffieHellman(
@@ -269,11 +278,6 @@ final class NoiseHandshake {
     ChaCha20Poly1305 cipher = newCipher(true, key, counter, aad);
     int written = cipher.processBytes(data, off, len, out, outOff);
     cipher.doFinal(out, outOff + written);
-  }
-
-  private static byte[] aeadChaCha20Open(byte[] key, long counter, byte[] data, byte[] aad)
-      throws InvalidCipherTextException {
-    return aeadChaCha20Open(key, counter, data, 0, data.length, aad);
   }
 
   /**
@@ -334,33 +338,22 @@ final class NoiseHandshake {
     return out.array();
   }
 
-  private static byte[] b2sHash(byte[] data) {
-    return b2sHash(data, new byte[0]);
-  }
-
-  private static byte[] b2sHash(byte[] data1, byte[] data2) {
+  private static byte[] b2sHash(byte[]... data) {
     Blake2sDigest digest = new Blake2sDigest(256);
-    digest.update(data1, 0, data1.length);
-    digest.update(data2, 0, data2.length);
+    for (byte[] d : data) {
+      digest.update(d, 0, d.length);
+    }
     byte[] out = new byte[32];
     digest.doFinal(out, 0);
     return out;
   }
 
-  private static byte[] b2sHmac(byte[] key, byte[] data1) {
+  private static byte[] b2sHmac(byte[] key, byte[]... data) {
     HMac hmac = new HMac(new Blake2sDigest(256));
     hmac.init(new KeyParameter(key));
-    hmac.update(data1, 0, data1.length);
-    byte[] out = new byte[32];
-    hmac.doFinal(out, 0);
-    return out;
-  }
-
-  private static byte[] b2sHmac2(byte[] key, byte[] data1, byte[] data2) {
-    HMac hmac = new HMac(new Blake2sDigest(256));
-    hmac.init(new KeyParameter(key));
-    hmac.update(data1, 0, data1.length);
-    hmac.update(data2, 0, data2.length);
+    for (byte[] d : data) {
+      hmac.update(d, 0, d.length);
+    }
     byte[] out = new byte[32];
     hmac.doFinal(out, 0);
     return out;
