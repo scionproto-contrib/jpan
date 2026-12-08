@@ -31,9 +31,13 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.LockSupport;
@@ -77,6 +81,26 @@ final class SnapTunnel {
   private static final int MAX_QUEUED_PACKETS = 256;
 
   private static final int MAX_DATAGRAM_SIZE = 65535;
+
+  /**
+   * Runs the keepalive ticks of all tunnels. A tick never blocks (it at most sends one datagram on
+   * a non-blocking channel), so one thread serves any number of tunnels.
+   */
+  private static final ScheduledThreadPoolExecutor KEEPALIVE_SCHEDULER = newKeepaliveScheduler();
+
+  /**
+   * Runs background renewals (see {@link #requestRenewal()}): a handshake blocks for up to {@code
+   * REKEY_ATTEMPT_TIME_MILLIS}, so these do not run on the keepalive scheduler. At most one per
+   * tunnel at a time; idle threads end after a minute.
+   */
+  private static final ExecutorService RENEWAL_EXECUTOR =
+      new ThreadPoolExecutor(
+          0,
+          Integer.MAX_VALUE,
+          60,
+          TimeUnit.SECONDS,
+          new SynchronousQueue<>(),
+          daemonThreadFactory("jpan-snap-renewal"));
 
   // Handshake retry timings, mirroring gotatun's timers and the scion-sdk SNAP client. Tests can
   // shorten them with a Builder. Unlike the session lifetime (see nanoClock),
@@ -130,8 +154,8 @@ final class SnapTunnel {
   private final LongSupplier nanoClock;
 
   // Persistent keepalive: once established, an empty (keepalive) data packet is sent whenever
-  // nothing has been sent for keepaliveIntervalNanos. The timer thread is started lazily after the
-  // first handshake and stopped in close().
+  // nothing has been sent for keepaliveIntervalNanos. The ticks start after the first handshake
+  // and stop in close().
   private final long keepaliveIntervalNanos;
   private volatile long lastSendNanos;
   // For dead-peer detection, see DEAD_PEER_TIMEOUT_NANOS: the last authenticated packet received,
@@ -141,11 +165,12 @@ final class SnapTunnel {
   // Set when the peer seems dead: the next ensureConnected() re-handshakes although the session is
   // not due for rekey yet.
   private volatile boolean forceRehandshake;
-  private volatile ScheduledExecutorService keepaliveTimer;
+  // The next keepalive tick, or null before the first handshake.
+  private volatile ScheduledFuture<?> keepaliveTask;
   // Whether a background renewal (see requestRenewal()) is scheduled or running.
   private final AtomicBoolean renewalScheduled = new AtomicBoolean();
   // Counted down by close(), which also happens when the tunnel is closed for good (see
-  // closedCause). Afterwards, the keepalive timer stops and ensureConnected() throws. A
+  // closedCause). Afterwards, the keepalive ticks stop and ensureConnected() throws. A
   // registration backoff waits on it, so that close() ends the backoff at once.
   private final CountDownLatch closedLatch = new CountDownLatch(1);
   // Non-null if the tunnel was closed for good because its session could not be re-established;
@@ -302,14 +327,14 @@ final class SnapTunnel {
   }
 
   /**
-   * Releases the channel, its selectors and the keepalive timer. Safe to call twice. Afterwards,
-   * {@link #ensureConnected()} throws {@link ClosedChannelException}.
+   * Releases the channel and its selectors, and stops the keepalive ticks. Safe to call twice.
+   * Afterwards, {@link #ensureConnected()} throws {@link ClosedChannelException}.
    */
   void close() {
     closedLatch.countDown();
-    ScheduledExecutorService timer = keepaliveTimer;
-    if (timer != null) {
-      timer.shutdownNow();
+    ScheduledFuture<?> task = keepaliveTask;
+    if (task != null) {
+      task.cancel(false);
     }
     try {
       selector.close();
@@ -413,17 +438,16 @@ final class SnapTunnel {
   }
 
   /**
-   * Renews the session on the keepalive thread, unless a renewal is already scheduled or running.
+   * Renews the session in the background, unless a renewal is already scheduled or running.
    * Requested by sending, receiving and the keepalive tick. Failures are logged; the next request
    * tries again, until the tunnel is closed for good (see {@link #ensureConnected()}).
    */
   private void requestRenewal() {
-    ScheduledExecutorService timer = keepaliveTimer;
-    if (timer == null || !renewalScheduled.compareAndSet(false, true)) {
+    if (isClosed() || !renewalScheduled.compareAndSet(false, true)) {
       return;
     }
     try {
-      timer.execute(
+      RENEWAL_EXECUTOR.execute(
           () -> {
             try {
               ensureConnected();
@@ -436,7 +460,7 @@ final class SnapTunnel {
             }
           });
     } catch (RejectedExecutionException e) {
-      renewalScheduled.set(false); // close() shut the timer down concurrently
+      renewalScheduled.set(false); // only if the JVM shuts down
     }
   }
 
@@ -665,7 +689,7 @@ final class SnapTunnel {
     } catch (IOException e) {
       log.debug("Failed to send SNAP keepalive after handshake: {}", e.getMessage());
     }
-    startKeepaliveTimer();
+    startKeepalive();
   }
 
   private void checkIPv4Bound() throws IOException {
@@ -879,57 +903,60 @@ final class SnapTunnel {
     }
   }
 
-  private void startKeepaliveTimer() {
-    if (keepaliveTimer != null || isClosed()) {
-      return;
+  private void startKeepalive() {
+    if (keepaliveTask == null) {
+      scheduleKeepalive(keepaliveIntervalNanos);
     }
-    ScheduledThreadPoolExecutor timer =
-        new ScheduledThreadPoolExecutor(
-            1,
-            r -> {
-              Thread t = new Thread(r, "SNAP-keepalive-" + dataPlaneAddress);
-              t.setDaemon(true);
-              return t;
-            });
-    keepaliveTimer = timer;
-    scheduleKeepalive(keepaliveIntervalNanos);
   }
 
   private void scheduleKeepalive(long delayNanos) {
-    ScheduledExecutorService timer = keepaliveTimer;
-    if (isClosed() || timer == null) {
+    if (isClosed()) {
       return;
     }
+    ScheduledFuture<?> task;
     try {
-      timer.schedule(this::keepaliveTick, delayNanos, TimeUnit.NANOSECONDS);
+      task = KEEPALIVE_SCHEDULER.schedule(this::keepaliveTick, delayNanos, TimeUnit.NANOSECONDS);
     } catch (RejectedExecutionException e) {
-      // close() shut the timer down concurrently.
+      return; // only if the JVM shuts down
+    }
+    keepaliveTask = task;
+    if (isClosed()) {
+      task.cancel(false); // close() ran concurrently and may have missed it
     }
   }
 
   private void keepaliveTick() {
     if (isClosed() || !channel.isOpen()) {
-      ScheduledExecutorService timer = keepaliveTimer;
-      if (timer != null) {
-        timer.shutdown();
-      }
-      return;
+      return; // also if a caller-supplied channel was closed directly
     }
     long nextDelayNanos = keepaliveIntervalNanos;
     try {
       nextDelayNanos = sendKeepaliveIfIdle();
     } catch (IOException | RuntimeException e) {
       if (isClosed()) {
-        // close() was called concurrently, or the failed re-handshake closed the tunnel for good
-        // (already logged by ensureConnected()). Either way the timer has been shut down.
+        // close() was called concurrently.
         log.debug("SNAP keepalive stopped: {}", e.toString());
         return;
       }
-      // Includes a failed session renewal (after its retransmissions); the next tick tries again
-      // until the re-handshake budget is spent.
       log.warn("SNAP keepalive failed: {}", e.toString());
     }
     scheduleKeepalive(nextDelayNanos);
+  }
+
+  private static ScheduledThreadPoolExecutor newKeepaliveScheduler() {
+    ScheduledThreadPoolExecutor scheduler =
+        new ScheduledThreadPoolExecutor(1, daemonThreadFactory("jpan-snap-keepalive"));
+    // close() cancels a tunnel's next tick; do not keep it (and the tunnel) until it is due.
+    scheduler.setRemoveOnCancelPolicy(true);
+    return scheduler;
+  }
+
+  private static ThreadFactory daemonThreadFactory(String name) {
+    return r -> {
+      Thread t = new Thread(r, name);
+      t.setDaemon(true);
+      return t;
+    };
   }
 
   /**
@@ -943,16 +970,16 @@ final class SnapTunnel {
   private long sendKeepaliveIfIdle() throws IOException {
     long intervalNanos = keepaliveIntervalNanos;
     SnapSession session = sessions.current;
-    if (session == null) {
+    if (session == null || renewalScheduled.get()) {
+      // During a renewal, its handshake inits are the outgoing traffic, and dead-peer detection
+      // would only request another one.
       return intervalNanos;
     }
     if (session.ageNanos(nanoClock.getAsLong()) >= REKEY_AFTER_NANOS) {
-      // Otherwise, only sending, receiving and sourceAddress() request a renewal. A receive-only
-      // application, e.g. one blocked in receivePacket(), never does, so without this the session
-      // would expire and the keepalives would be sent with keys the data plane rejects. The
-      // renewal runs on this (single) timer thread right after this tick; its handshake init
-      // counts as outgoing traffic, so no keepalive is needed. A failure is retried on the next
-      // tick, until the tunnel is closed for good.
+      // Otherwise, only sending and receiving request a renewal. A receive-only application, e.g.
+      // one blocked in receivePacket(), never does, so without this the session would expire and
+      // the keepalives would be sent with keys the data plane rejects. A failure is retried on the
+      // next tick, until the tunnel is closed for good.
       requestRenewal();
       return intervalNanos;
     }
