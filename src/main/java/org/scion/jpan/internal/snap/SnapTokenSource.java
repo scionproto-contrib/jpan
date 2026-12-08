@@ -26,6 +26,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import org.scion.jpan.internal.util.ProtoHttp;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -206,6 +207,11 @@ public final class SnapTokenSource {
       if (closed) {
         return;
       }
+      if (failure != null && isRejected(failure)) {
+        // Like scion-sdk: a rejected API key (e.g. revoked) is not retried.
+        LOG.error("SNAP authentication service rejected the API key, not renewing: {}", failure);
+        return;
+      }
       if (failure != null) {
         LOG.warn(
             "Renewing SNAP token failed, retrying in {} ms: {}",
@@ -218,6 +224,16 @@ public final class SnapTokenSource {
       setToken(newToken);
     }
     notifyListeners();
+  }
+
+  /** HTTP 401/403, i.e. Connect's "unauthenticated" and "permission_denied". */
+  private static boolean isRejected(RuntimeException failure) {
+    Throwable cause = failure.getCause();
+    if (!(cause instanceof ProtoHttp.HttpStatusException)) {
+      return false;
+    }
+    int code = ((ProtoHttp.HttpStatusException) cause).getCode();
+    return code == 401 || code == 403;
   }
 
   private void setToken(String newToken) {

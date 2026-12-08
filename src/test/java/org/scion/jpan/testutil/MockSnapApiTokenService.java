@@ -84,6 +84,11 @@ public class MockSnapApiTokenService implements AutoCloseable {
     httpServer.failCount.set(n);
   }
 
+  /** Rejects every following request with HTTP 401, like for a revoked API key. */
+  public void rejectApiKey() {
+    httpServer.rejectApiKey = true;
+  }
+
   /**
    * @return true if the token is a JWT with an 'exp' claim in the past.
    */
@@ -127,6 +132,7 @@ public class MockSnapApiTokenService implements AutoCloseable {
     private final AtomicInteger failCount = new AtomicInteger();
     private final AtomicInteger requestCount = new AtomicInteger();
     private volatile long responseDelayMillis;
+    private volatile boolean rejectApiKey;
     private volatile String lastToken;
 
     AaAuthServer(int port, String discoveryUrl, int jwtLifetimeSeconds) throws IOException {
@@ -145,6 +151,10 @@ public class MockSnapApiTokenService implements AutoCloseable {
       requestCount.incrementAndGet();
       if (responseDelayMillis > 0) {
         TestUtil.sleep((int) responseDelayMillis);
+      }
+      if (rejectApiKey) {
+        return newFixedLengthResponse(
+            Response.Status.UNAUTHORIZED, MIME_PLAINTEXT, "Simulated rejected API key");
       }
       if (failCount.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
         return newFixedLengthResponse(

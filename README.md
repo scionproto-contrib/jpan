@@ -416,25 +416,20 @@ endhosts use SCION even if their local network does not offer it.
 
 SNAP is only used if the underlay mode is `snap` (SNAP is required) or `auto` (SNAP if available,
 otherwise UDP), and only if JPAN bootstraps via an endhost API. SNAP requires a token, either:
-- an API key and an authentication service, which issues (and renews) tokens. The authentication
-  service may also provide the endhost API discovery service. This is the preferred way:
+- an API key and an authentication service, which issues (and renews) tokens. The endhost APIs
+  are found via the discovery service that the authentication service provides, or else the
+  global one (`https://discovery.scion.anapaya.net`). This is the preferred way:
   ```env
   SCION_UNDERLAY_MODE=snap
   SCION_SNAP_AUTH_SERVICE=auth.scion.anapaya.net
   SCION_SNAP_AUTH_KEY=<your API key>
   ```
 - or an explicit token, together with an endhost API (`SCION_BOOTSTRAP_PATH_SERVICE`) or an endhost
-  API discovery service (`SCION_SNAP_PS_DISCOVERY`). The token is not renewed. The token can also
-  be set in code with `ScionService.Builder.snapApiToken(String)`, which takes precedence over the
-  configured token and API key.
+  API discovery service (`SCION_SNAP_PS_DISCOVERY`). The token is not renewed.
 
-If SNAP authentication or discovery fails, `snap` mode reports an error and `auto` mode falls back
-to the other bootstrap methods (UDP underlay). A channel performs the tunnel handshake when it is
-bound or connected.
-
-The SNAP control plane, which provides the address and key of the data plane, is advertised by the
-endhost API, unless it is set explicitly. It must use https; plain http is only accepted for
-loopback addresses.
+If SNAP fails, `snap` mode reports an error and `auto` mode falls back to UDP. The authentication
+service and the SNAP control plane (advertised by the endhost API unless set explicitly) must use
+https; plain http is only accepted for loopback addresses.
 
 | Option                                    | Java property                       | Environment variable           | Default value |
 |-------------------------------------------|-------------------------------------|--------------------------------|---------------|

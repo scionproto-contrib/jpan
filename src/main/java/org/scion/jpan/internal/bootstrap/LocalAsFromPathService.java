@@ -44,21 +44,24 @@ public class LocalAsFromPathService {
     Underlays.ListUnderlaysResponse u = query(snList, pathService, token);
 
     // Note that the SNAP AS may be different from the expected local AS of a local ISP.
+    List<Long> udpIsdAs =
+        u.hasUdp()
+            ? u.getUdp().getRoutersList().stream()
+                .map(Underlays.Router::getIsdAs)
+                .distinct()
+                .collect(Collectors.toList())
+            : Collections.emptyList();
     List<Long> isdAs =
         Config.isUnderlaySnapAllowed() ? getLocalIsdAsFromSnap(u) : Collections.emptyList();
     if (isdAs.isEmpty()) {
       if (Config.getUnderlayMode() == Config.UnderlayMode.SNAP) {
         LOG.warn("SNAP underlay preferred but endhost API advertised no usable SNAP entry");
       }
-      if (!u.hasUdp() || u.getUdp().getRoutersList().isEmpty()) {
+      if (udpIsdAs.isEmpty()) {
         throw new ScionRuntimeException(
             "No usable underlay: endhost API returned no UDP routers and no usable SNAP entry");
       }
-      isdAs =
-          u.getUdp().getRoutersList().stream()
-              .map(Underlays.Router::getIsdAs)
-              .distinct()
-              .collect(Collectors.toList());
+      isdAs = udpIsdAs;
     }
     List<LocalAS.BorderRouter> brList =
         u.hasUdp() ? getBorderRouterList(u) : Collections.emptyList();
@@ -72,7 +75,8 @@ public class LocalAsFromPathService {
         brList,
         getSnapControlAddresses(u),
         tokenSource,
-        trcStore);
+        trcStore,
+        udpIsdAs);
   }
 
   private static List<LocalAS.ServiceNode> getServiceNodeList(String pathServiceAddresses) {
@@ -147,7 +151,7 @@ public class LocalAsFromPathService {
             ProtoHttp.newClient(),
             baseUrl + "/scion.endhost.v1.UnderlayService/ListUnderlays",
             Underlays.ListUnderlaysRequest.getDefaultInstance().toByteArray(),
-            ProtoHttp.tokenIfHttps(baseUrl, apiAuthToken));
+            ProtoHttp.tokenIfSecure(baseUrl, apiAuthToken));
     return Underlays.ListUnderlaysResponse.newBuilder().mergeFrom(response).build();
   }
 }

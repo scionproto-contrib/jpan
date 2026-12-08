@@ -14,6 +14,7 @@
 
 package org.scion.jpan.api;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -29,7 +30,9 @@ import org.scion.jpan.ScionDatagramChannel;
 import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.ScionService;
 import org.scion.jpan.testutil.MockNetwork2;
+import org.scion.jpan.testutil.MockPathService;
 import org.scion.jpan.testutil.MockSnapApiTokenService;
+import org.scion.jpan.testutil.SimpleHttpServer;
 
 /**
  * Covers {@code org.scion.underlay.mode=auto}: SNAP should be used opportunistically, but a missing
@@ -112,6 +115,40 @@ class ScionServiceSnapAutoFallbackTest {
 
       assertThrows(ScionRuntimeException.class, Scion::defaultService);
     }
+  }
+
+  @Test
+  void autoMode_snapBootstrapFails_fallbackDoesNotUseClosedTokenSource() throws Exception {
+    try (MockNetwork2 nw = MockNetwork2.startPS(MockNetwork2.Topology.TINY4B, "ASff00_0_112");
+        MockSnapApiTokenService aa = MockSnapApiTokenService.start()) {
+      System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "auto");
+      nw.useSnapApiKey(aa);
+      // ListUnderlays fails once on both path services, so only the SNAP bootstrap fails.
+      for (MockPathService ps : nw.getPathServices()) {
+        ps.reportError(SimpleHttpServer.Response.Status.INTERNAL_ERROR);
+      }
+
+      ScionService service = Scion.defaultService();
+      assertNull(PackageVisibilityHelper.getSnapDataPlaneAddress(service));
+      // Before, the fallback used the (closed, never renewed) token source of the SNAP bootstrap.
+      assertNull(PackageVisibilityHelper.getSnapToken(service));
+    }
+  }
+
+  @Test
+  void snapMode_noSnapTunControlAddress_throws() throws Exception {
+    try (MockNetwork2 nw = MockNetwork2.startSnap(MockNetwork2.Topology.TINY4B, "ASff00_0_112")) {
+      nw.getSnapService().disableSnapTunControlAddress();
+      // Before, the client skipped the identity registration and failed later, in the handshake.
+      assertThrows(ScionRuntimeException.class, Scion::defaultService);
+    }
+  }
+
+  @Test
+  void apiKeyWithoutDiscoveryUrl_usesGlobalDiscovery() {
+    assertEquals(
+        Constants.DEFAULT_SNAP_PATH_SERVICE_DISCOVERY, PackageVisibilityHelper.discoveryUrl(null));
+    assertEquals("https://x.y", PackageVisibilityHelper.discoveryUrl("https://x.y"));
   }
 
   @Test

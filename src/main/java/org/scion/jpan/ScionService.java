@@ -111,9 +111,11 @@ public class ScionService {
           String token = getExplicitSnapToken(builder);
           tokenSource = isEmpty(token) ? null : SnapTokenSource.ofStatic(token);
         }
-        localAS = checkStartShim(ScionBootstrapper.fromPathService(addressOrHost, tokenSource));
+        LocalAS snapOrUdpAS = ScionBootstrapper.fromPathService(addressOrHost, tokenSource);
+        SnapDataPlane snapDataPlane = initializeSnapDataPlaneIfEnabled(snapOrUdpAS);
+        // In "auto" mode without SNAP data plane, the ISD-AS of the SNAP entry would be wrong.
+        localAS = checkStartShim(snapDataPlane == null ? snapOrUdpAS.withoutSnap() : snapOrUdpAS);
         PathServiceRpc pathService = PathServiceRpc.create(localAS);
-        SnapDataPlane snapDataPlane = initializeSnapDataPlaneIfEnabled(localAS);
         return builder
             .localAs(localAS)
             .pathService(pathService)
@@ -348,8 +350,8 @@ public class ScionService {
       AAClient.Result result = AAClient.fetch(authKey, authService);
       apiToken = result.snapToken;
       // implicit path service, implicit API token, implicit discovery service
-      if (isEmpty(pathServices) && !isEmpty(result.endhostApiDiscoveryUrl)) {
-        pathServices = discoverPathServices(result.endhostApiDiscoveryUrl);
+      if (isEmpty(pathServices)) {
+        pathServices = discoverPathServices(discoveryUrl(result.endhostApiDiscoveryUrl));
       }
     }
     if (isEmpty(pathServices)) {
@@ -366,9 +368,25 @@ public class ScionService {
       builder.snapTokenSource = tokenSource;
       return create(pathServices, Mode.BOOTSTRAP_SNAP, builder);
     } catch (RuntimeException e) {
+      // In "auto" mode, the other bootstrap methods must not use the closed token source.
+      builder.snapTokenSource = null;
       tokenSource.close();
       throw e;
     }
+  }
+
+  /**
+   * Like scion-sdk: the discovery URL from the AA, or else the global discovery service.
+   *
+   * @param urlFromAuthService the discovery URL returned by the AA, may be {@code null}
+   * @return the URL of the endhost API discovery service
+   */
+  static String discoveryUrl(String urlFromAuthService) {
+    if (!isEmpty(urlFromAuthService)) {
+      return urlFromAuthService;
+    }
+    LOG.info("Using global endhost API discovery: {}", DEFAULT_SNAP_PATH_SERVICE_DISCOVERY);
+    return DEFAULT_SNAP_PATH_SERVICE_DISCOVERY;
   }
 
   /**

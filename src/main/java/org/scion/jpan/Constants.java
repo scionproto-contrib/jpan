@@ -106,6 +106,13 @@ public final class Constants {
   public static final String ENV_SNAP_PATH_SERVICE_DISCOVERY = "SCION_SNAP_PS_DISCOVERY";
 
   /**
+   * The endhost API discovery service that is used with an API key if neither the authentication
+   * service nor the configuration provides one (like scion-sdk).
+   */
+  public static final String DEFAULT_SNAP_PATH_SERVICE_DISCOVERY =
+      "https://discovery.scion.anapaya.net";
+
+  /**
    * Timeout for calls to control plane services, such as the path service, in milliseconds. The
    * default is 10000 ms = 10 seconds.
    */

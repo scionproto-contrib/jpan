@@ -30,6 +30,10 @@ public final class AAClient {
    */
   public static Result fetch(String apiKey, String serverUrl) {
     String baseUrl = HttpEndpoint.normalizeBaseUrl(serverUrl, "https");
+    if (!HttpEndpoint.isSecure(baseUrl)) {
+      // Like scion-sdk: the request carries the API key.
+      throw new ScionRuntimeException("SNAP authentication service must use https: " + baseUrl);
+    }
     AuthServiceOuterClass.AuthenticateByKeyRequest request =
         AuthServiceOuterClass.AuthenticateByKeyRequest.newBuilder()
             .setApiKey(apiKey)

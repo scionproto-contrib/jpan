@@ -185,11 +185,10 @@ public class MockSnapService implements AutoCloseable {
   private final DatagramChannel remoteChannel;
   private final MockEchoServer defaultEchoServer;
 
-  // Off by default: GetSnapDataPlaneAddress only advertises a snap_tun_control_address (pointing
-  // back at this same mock's HTTP server) when a test opts in via enableSnapTunControlAddress().
-  // Without it, SnapTunnel never builds a tun-control SnapControlClient and so never calls
-  // registerSnapTunIdentity() -- matching real deployments where that address is optional.
-  private volatile boolean advertiseSnapTunControlAddress;
+  // GetSnapDataPlaneAddress advertises a snap_tun_control_address (pointing back at this same
+  // mock's HTTP server), like a real SNAP. Tests can switch it off, see
+  // disableSnapTunControlAddress().
+  private volatile boolean advertiseSnapTunControlAddress = true;
   private final AtomicInteger registerIdentityCallCount = new AtomicInteger();
   private final AtomicInteger registerIdentityFailuresRemaining = new AtomicInteger();
   private final AtomicInteger handshakeInitCount = new AtomicInteger();
@@ -257,14 +256,9 @@ public class MockSnapService implements AutoCloseable {
     this.assignedTunnelAddress = address;
   }
 
-  /**
-   * Makes {@code GetSnapDataPlaneAddress} advertise this mock's own control URL as the {@code
-   * snap_tun_control_address}, so a client's {@code SnapTunnel} builds a tun-control {@code
-   * SnapControlClient} and calls {@code registerSnapTunIdentity()} against this same mock during
-   * its handshake. Must be called before the client resolves the dataplane address.
-   */
-  public void enableSnapTunControlAddress() {
-    this.advertiseSnapTunControlAddress = true;
+  /** GetSnapDataPlaneAddress advertises no snap_tun_control_address, like an outdated SNAP. */
+  public void disableSnapTunControlAddress() {
+    this.advertiseSnapTunControlAddress = false;
   }
 
   /** Number of WireGuard keepalives (empty data packets) received from the client. */

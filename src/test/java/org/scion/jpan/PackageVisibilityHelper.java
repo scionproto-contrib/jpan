@@ -61,6 +61,14 @@ public class PackageVisibilityHelper {
     return dp == null ? null : dp.getAddress();
   }
 
+  public static String getSnapToken(ScionService ss) {
+    return ss.getLocalAS().getSnapTokenSource().getToken();
+  }
+
+  public static String discoveryUrl(String urlFromAuthService) {
+    return ScionService.discoveryUrl(urlFromAuthService);
+  }
+
   public static List<PathMetadata> getPaths(ScionService ss, long srcIsdAs, long dstIsdAs) {
     return ss.getPathList(srcIsdAs, dstIsdAs);
   }

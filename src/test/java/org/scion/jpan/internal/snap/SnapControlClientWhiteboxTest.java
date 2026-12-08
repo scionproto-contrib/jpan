@@ -161,6 +161,7 @@ class SnapControlClientWhiteboxTest {
     ControlService.GetSnapDataPlaneAddressResponse malformed =
         ControlService.GetSnapDataPlaneAddressResponse.newBuilder()
             .setAddress("127.0.0.1:12345")
+            .setSnapTunControlAddress("https://127.0.0.1:1")
             .setSnapStaticX25519(ByteString.copyFrom(new byte[16])) // must be 32 bytes
             .build();
     String url = startServer(protoResponse(malformed.toByteArray()));
@@ -171,11 +172,25 @@ class SnapControlClientWhiteboxTest {
   }
 
   @Test
+  void getDataPlaneAddress_missingSnapTunControlAddress_returnsNull() throws Exception {
+    // Like scion-sdk: without it, the client identity cannot be registered.
+    ControlService.GetSnapDataPlaneAddressResponse noTunControl =
+        ControlService.GetSnapDataPlaneAddressResponse.newBuilder()
+            .setAddress("127.0.0.1:12345")
+            .setSnapStaticX25519(ByteString.copyFrom(new byte[32]))
+            .build();
+    String url = startServer(protoResponse(noTunControl.toByteArray()));
+
+    assertNull(new SnapControlClient(url, null).getDataPlane());
+  }
+
+  @Test
   void getDataPlaneAddress_missingStaticKey_returnsNull() throws Exception {
     // Without the data plane's static key, no tunnel can be established.
     ControlService.GetSnapDataPlaneAddressResponse noKey =
         ControlService.GetSnapDataPlaneAddressResponse.newBuilder()
             .setAddress("127.0.0.1:12345")
+            .setSnapTunControlAddress("https://127.0.0.1:1")
             .build();
     String url = startServer(protoResponse(noKey.toByteArray()));
 
@@ -286,8 +301,7 @@ class SnapControlClientWhiteboxTest {
         "http://[::1]:8080"
       })
   void isSecureEndpoint_httpsOrLoopback_true(String endpoint) {
-    assertTrue(
-        SnapControlClient.isSecureEndpoint(HttpEndpoint.normalizeBaseUrl(endpoint, "https")));
+    assertTrue(HttpEndpoint.isSecure(HttpEndpoint.normalizeBaseUrl(endpoint, "https")));
   }
 
   @ParameterizedTest
@@ -301,7 +315,7 @@ class SnapControlClientWhiteboxTest {
         "http://0.0.0.0:8080"
       })
   void isSecureEndpoint_httpNotLoopback_false(String endpoint) {
-    assertFalse(SnapControlClient.isSecureEndpoint(endpoint));
+    assertFalse(HttpEndpoint.isSecure(endpoint));
   }
 
   @Test
@@ -344,6 +358,7 @@ class SnapControlClientWhiteboxTest {
     ControlService.GetSnapDataPlaneAddressResponse response =
         ControlService.GetSnapDataPlaneAddressResponse.newBuilder()
             .setAddress("127.0.0.1:12345")
+            .setSnapTunControlAddress("https://127.0.0.1:1")
             .setSnapStaticX25519(ByteString.copyFrom(new byte[32]))
             .build();
     return protoResponse(response.toByteArray());

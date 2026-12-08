@@ -30,11 +30,7 @@ import org.scion.jpan.testutil.MockSnapApiTokenService;
 import org.scion.jpan.testutil.MockSnapService;
 import org.scion.jpan.testutil.TestUtil;
 
-/**
- * Registration of the client identity ({@code RegisterSnapTunIdentity}) via the channel API. The
- * identity is only registered if the data plane advertises a snap-tun control address, see {@link
- * MockSnapService#enableSnapTunControlAddress()}.
- */
+/** Registration of the client identity ({@code RegisterSnapTunIdentity}) via the channel API. */
 class SnapTunIdentityRegistrationTest {
 
   private static final long DST_IA = SnapScionDatagramChannelTest.DST_IA;
@@ -52,7 +48,6 @@ class SnapTunIdentityRegistrationTest {
         MockEchoServer mirror = MockEchoServer.start()) {
       MockSnapService snap = nw.getSnapService();
       snap.relayTo(mirror.getAddress());
-      snap.enableSnapTunControlAddress();
       assertEquals(0, snap.getRegisterIdentityCallCount());
 
       ScionService service = Scion.defaultService();
@@ -77,7 +72,6 @@ class SnapTunIdentityRegistrationTest {
         MockEchoServer mirror = MockEchoServer.start()) {
       MockSnapService snap = nw.getSnapService();
       snap.relayTo(mirror.getAddress());
-      snap.enableSnapTunControlAddress();
 
       ScionService service = Scion.defaultService();
       Path path = service.getPaths(DST_IA, DST_ADDRESS).get(0);
@@ -101,7 +95,6 @@ class SnapTunIdentityRegistrationTest {
         MockEchoServer mirror = MockEchoServer.start()) {
       MockSnapService snap = nw.getSnapService();
       snap.relayTo(mirror.getAddress());
-      snap.enableSnapTunControlAddress();
       snap.rejectExpiredJwt();
       nw.useSnapApiKey(aaService);
 

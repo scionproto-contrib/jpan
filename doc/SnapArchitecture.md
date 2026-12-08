@@ -21,17 +21,19 @@ Each variable has a matching Java property, see `Constants`. The underlay mode
 The SNAP token is sent as `Authorization: Bearer <token>` to the endhost API (`ListUnderlays`,
 `ListSegments`), the SNAP control service and the snap-tun control service. The AA (which
 authenticates with the API key in the request) and the endhost API discovery service get no token.
-The endhost API receives the token only over https. The SNAP control and snap-tun control
-services must use https (plain http is accepted only for loopback addresses, e.g. for tests);
-their addresses may come from an unauthenticated endhost API response.
+The endhost API receives the token only over https. The AA, the SNAP control and the snap-tun
+control services must use https (plain http is accepted only for loopback addresses, e.g. for
+tests); the control addresses may come from an unauthenticated endhost API response. HTTP
+redirects are not followed.
 
 ## Bootstrap
 
 `ScionService` uses SNAP only when bootstrapped via an endhost API. The SNAP token is either
 explicit (`ScionService.Builder.snapApiToken()` or else `SCION_SNAP_AUTH_TOKEN`, never renewed) or
-obtained from the AA with the API key (renewed before it expires). The endhost API addresses are
-configured explicitly, or discovered via the configured discovery URL or the one returned by the
-AA.
+obtained from the AA with the API key (renewed before it expires; a rejected key is not retried).
+The endhost API addresses are configured explicitly, or discovered via the configured discovery
+URL, the one returned by the AA, or else (with an API key, like scion-sdk) the global discovery
+service `https://discovery.scion.anapaya.net`.
 
 ```mermaid
 sequenceDiagram
@@ -49,11 +51,13 @@ sequenceDiagram
     App->>Disc: GetEndhostApis()
     Disc-->>App: endhost API addresses
 
-    note over App,TC: Once per ScionService
+    note over App,SC: Once per ScionService
     App->>EP: ListUnderlays()
     EP-->>App: UDP routers, SNAP control nodes
     App->>SC: GetSnapDataPlaneAddress()
     SC-->>App: data plane address, static key, snap-tun control address
+
+    note over App,TC: Before the first handshake, and after each token renewal
     App->>TC: RegisterSnapTunIdentity(public key)
     TC-->>App: PSK share
 
@@ -74,7 +78,10 @@ tunnels of the service share. The identity is registered once, and again after e
 Failure handling:
 - Mode `snap`: creating the service fails if there is no SNAP data plane, including when the
   service is bootstrapped by other means than an endhost API.
-- Mode `auto`: without a SNAP data plane, channels use plain UDP.
+- Mode `auto`: if SNAP authentication, discovery or `GetSnapDataPlaneAddress` fails, channels use
+  plain UDP, with the ISD-AS of the UDP border routers.
+- A `GetSnapDataPlaneAddress` response without snap-tun control address counts as a failure, like
+  in scion-sdk.
 
 ## Limitations
 

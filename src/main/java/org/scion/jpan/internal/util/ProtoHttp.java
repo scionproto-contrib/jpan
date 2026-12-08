@@ -51,7 +51,11 @@ public final class ProtoHttp {
     return new OkHttpClient.Builder()
         .connectionPool(CONNECTION_POOL)
         .dispatcher(DISPATCHER)
-        .callTimeout(Config.getControlPlaneTimeoutMs(), TimeUnit.MILLISECONDS);
+        .callTimeout(Config.getControlPlaneTimeoutMs(), TimeUnit.MILLISECONDS)
+        // Like scion-sdk: RPC endpoints do not redirect, and a redirect could carry the request
+        // (e.g. the API key) to another (possibly http) endpoint.
+        .followRedirects(false)
+        .followSslRedirects(false);
   }
 
   /**
@@ -84,9 +88,23 @@ public final class ProtoHttp {
     try (Response response = client.newCall(builder.build()).execute()) {
       ResponseBody body = response.body();
       if (!response.isSuccessful() || body == null) {
-        throw new IOException("Unexpected code " + response.code() + ": " + response.message());
+        throw new HttpStatusException(response.code(), response.message());
       }
       return body.bytes();
+    }
+  }
+
+  /** A response with a status code other than 2xx. */
+  public static final class HttpStatusException extends IOException {
+    private final int code;
+
+    HttpStatusException(int code, String message) {
+      super("Unexpected code " + code + ": " + message);
+      this.code = code;
+    }
+
+    public int getCode() {
+      return code;
     }
   }
 
@@ -96,10 +114,11 @@ public final class ProtoHttp {
    *
    * @param baseUrl the URL that the token would be sent to
    * @param token the token, may be {@code null}
-   * @return {@code token} if {@code baseUrl} is an https URL, otherwise {@code null}.
+   * @return {@code token} if {@code baseUrl} is secure (see {@link HttpEndpoint#isSecure}),
+   *     otherwise {@code null}.
    */
-  public static String tokenIfHttps(String baseUrl, String token) {
-    if (token == null || token.isEmpty() || baseUrl.startsWith("https://")) {
+  public static String tokenIfSecure(String baseUrl, String token) {
+    if (token == null || token.isEmpty() || HttpEndpoint.isSecure(baseUrl)) {
       return token;
     }
     LOG.info("Not sending SNAP auth token to insecure (non-https) endpoint: {}", baseUrl);
