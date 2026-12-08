@@ -129,9 +129,8 @@ public class LocalAsFromPathService {
     if (snaps.isEmpty()) {
       LOG.debug("ListUnderlays snap field present but snap list is empty");
     } else if (!HttpEndpoint.isSecure(baseUrl)) {
-      String explicit = Config.getSnapControlPlaneAddress();
       if (Config.getUnderlayMode() == Config.UnderlayMode.SNAP
-          && (explicit == null || explicit.isEmpty())) {
+          && !Config.hasSnapControlPlaneAddress()) {
         throw new ScionRuntimeException(
             "SNAP is required, but the SNAP control addresses of the endhost API "
                 + baseUrl

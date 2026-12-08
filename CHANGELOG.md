@@ -355,7 +355,8 @@ TODO Snap
 - SNAP review fixes:
   - SNAP control addresses from an insecure (plain http, non-loopback) endhost API are ignored;
     an on-path attacker could replace them and receive the SNAP token. An explicitly configured
-    SNAP control address is still used.
+    SNAP control address is still used. If SNAP is required and none is configured, this is an
+    error that says why.
   - No PSK is used (all zeros), like scion-sdk; the PSK share of the identity registration is
     ignored.
   - A data plane address that cannot be resolved or is not IPv4 is a SNAP failure (in `auto`

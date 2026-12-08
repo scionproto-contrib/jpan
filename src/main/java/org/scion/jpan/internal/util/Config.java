@@ -68,6 +68,15 @@ public class Config {
     return ScionUtil.getPropertyOrEnv(PROPERTY_SNAP_CONTROL_PLANE, ENV_SNAP_CONTROL_PLANE);
   }
 
+  /**
+   * Whether a SNAP control service is configured explicitly, see {@link
+   * #getSnapControlPlaneAddress()}.
+   */
+  public static boolean hasSnapControlPlaneAddress() {
+    String address = getSnapControlPlaneAddress();
+    return address != null && !address.isEmpty();
+  }
+
   public static String getSnapAuthToken() {
     return ScionUtil.getPropertyOrEnv(PROPERTY_SNAP_AUTH_TOKEN, ENV_SNAP_AUTH_TOKEN);
   }

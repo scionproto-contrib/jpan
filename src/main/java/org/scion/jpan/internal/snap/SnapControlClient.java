@@ -51,8 +51,8 @@ public final class SnapControlClient {
    *     endhost API advertised, in order of preference; empty if there are none.
    */
   public static List<SnapControlClient> create(LocalAS localAS) {
-    String explicit = Config.getSnapControlPlaneAddress();
-    if (explicit != null && !explicit.isEmpty()) {
+    if (Config.hasSnapControlPlaneAddress()) {
+      String explicit = Config.getSnapControlPlaneAddress();
       LOG.info("Using explicitly defined SNAP control service: {}", explicit);
       return Collections.singletonList(
           new SnapControlClient(explicit, localAS.getSnapTokenSource()));
