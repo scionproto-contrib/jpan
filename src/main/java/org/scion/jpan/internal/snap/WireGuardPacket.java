@@ -35,10 +35,6 @@ final class WireGuardPacket {
 
   private WireGuardPacket() {}
 
-  static int packetType(byte[] packet) {
-    return packetType(packet, packet.length);
-  }
-
   /** The type of the datagram in {@code packet[0, length)}, or -1 if it is too short. */
   static int packetType(byte[] packet, int length) {
     if (length < 4) {

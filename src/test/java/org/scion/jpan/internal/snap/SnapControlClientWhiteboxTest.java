@@ -23,6 +23,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.concurrent.TimeUnit;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
@@ -204,6 +205,30 @@ class SnapControlClientWhiteboxTest {
     SnapControlClient client = new SnapControlClient(url, null);
 
     assertNull(client.getDataPlane());
+  }
+
+  @Test
+  void getDataPlane_list_fallsBackToNextControlService() throws Exception {
+    ControlService.GetSnapDataPlaneAddressResponse valid =
+        ControlService.GetSnapDataPlaneAddressResponse.newBuilder()
+            .setAddress("127.0.0.1:12345")
+            .setSnapTunControlAddress("https://127.0.0.1:1")
+            .setSnapStaticX25519(ByteString.copyFrom(new byte[32]))
+            .build();
+    String url = startServer(protoResponse(valid.toByteArray()));
+    SnapControlClient dead = new SnapControlClient("http://127.0.0.1:" + findDeadPort(), null);
+    SnapControlClient alive = new SnapControlClient(url, null);
+
+    SnapDataPlane dataPlane = SnapControlClient.getDataPlane(Arrays.asList(dead, alive));
+    try {
+      assertNotNull(dataPlane);
+      assertEquals(new InetSocketAddress("127.0.0.1", 12345), dataPlane.getAddress());
+    } finally {
+      if (dataPlane != null) {
+        dataPlane.close();
+      }
+    }
+    assertNull(SnapControlClient.getDataPlane(Collections.singletonList(dead)));
   }
 
   // -------------------------------------------------------------------------

@@ -17,6 +17,7 @@ package org.scion.jpan.internal.bootstrap;
 import java.io.IOException;
 import java.util.*;
 import java.util.stream.Collectors;
+import org.scion.jpan.Constants;
 import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.internal.snap.SnapTokenSource;
 import org.scion.jpan.internal.util.Config;
@@ -109,6 +110,8 @@ public class LocalAsFromPathService {
    * SnapControlClient.create()}.
    *
    * @param baseUrl the URL of the endhost API that sent the response
+   * @throws ScionRuntimeException if the addresses are ignored, but SNAP is required and no SNAP
+   *     control service is configured explicitly
    */
   static List<String> getSnapControlAddresses(Underlays.ListUnderlaysResponse u, String baseUrl) {
     if (!u.hasSnap()) {
@@ -126,6 +129,19 @@ public class LocalAsFromPathService {
     if (snaps.isEmpty()) {
       LOG.debug("ListUnderlays snap field present but snap list is empty");
     } else if (!HttpEndpoint.isSecure(baseUrl)) {
+      String explicit = Config.getSnapControlPlaneAddress();
+      if (Config.getUnderlayMode() == Config.UnderlayMode.SNAP
+          && (explicit == null || explicit.isEmpty())) {
+        throw new ScionRuntimeException(
+            "SNAP is required, but the SNAP control addresses of the endhost API "
+                + baseUrl
+                + " are ignored because it does not use https. Use an https endhost API or set the"
+                + " SNAP control service explicitly ("
+                + Constants.ENV_SNAP_CONTROL_PLANE
+                + " / "
+                + Constants.PROPERTY_SNAP_CONTROL_PLANE
+                + ").");
+      }
       LOG.warn("Ignoring SNAP control addresses from insecure (non-https) endhost API {}", baseUrl);
       return Collections.emptyList();
     }

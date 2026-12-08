@@ -275,7 +275,7 @@ final class NoiseHandshake {
   static void aeadChaCha20Seal(
       byte[] key, long counter, byte[] data, int off, int len, byte[] aad, byte[] out, int outOff)
       throws InvalidCipherTextException {
-    ChaCha20Poly1305 cipher = initCipher(true, key, counter, aad);
+    ChaCha20Poly1305 cipher = newCipher(true, key, counter, aad);
     int written = cipher.processBytes(data, off, len, out, outOff);
     cipher.doFinal(out, outOff + written);
   }
@@ -314,22 +314,16 @@ final class NoiseHandshake {
     if (len < AEAD_TAG_LEN) {
       throw new InvalidCipherTextException("ciphertext shorter than the tag");
     }
-    ChaCha20Poly1305 cipher = initCipher(false, key, counter, aad);
+    ChaCha20Poly1305 cipher = newCipher(false, key, counter, aad);
     int written = cipher.processBytes(data, off, len, out, outOff);
     written += cipher.doFinal(out, outOff + written);
     return written;
   }
 
-  // One cipher per thread, initialized for every message, instead of a new one per message. Each
-  // use initializes, processes and finalizes it without calling anything else that uses it.
-  private static final ThreadLocal<ChaCha20Poly1305> CIPHER =
-      ThreadLocal.withInitial(ChaCha20Poly1305::new);
-
-  private static ChaCha20Poly1305 initCipher(
-      boolean encrypt, byte[] key, long counter, byte[] aad) {
+  private static ChaCha20Poly1305 newCipher(boolean encrypt, byte[] key, long counter, byte[] aad) {
     byte[] nonce = new byte[12];
     ByteBuffer.wrap(nonce).order(ByteOrder.LITTLE_ENDIAN).putLong(4, counter);
-    ChaCha20Poly1305 cipher = CIPHER.get();
+    ChaCha20Poly1305 cipher = new ChaCha20Poly1305();
     cipher.init(
         encrypt, new AEADParameters(new KeyParameter(key), 128, nonce, aad != null ? aad : NO_AAD));
     return cipher;

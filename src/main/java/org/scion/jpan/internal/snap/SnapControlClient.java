@@ -65,6 +65,27 @@ public final class SnapControlClient {
   }
 
   /**
+   * Like a list of path services: the first control service that answers is used.
+   *
+   * @param clients the clients, in order of preference
+   * @return the data plane of the first client that returns one, or {@code null} if none does.
+   */
+  public static SnapDataPlane getDataPlane(List<SnapControlClient> clients) {
+    for (SnapControlClient client : clients) {
+      SnapDataPlane dataPlane = client.getDataPlane();
+      if (dataPlane != null) {
+        LOG.info(
+            "SNAP mode enabled: control={} dataplane={} snap_tun_control={}",
+            client.getUrl(),
+            dataPlane.getAddress(),
+            dataPlane.getSnapTunControlAddress());
+        return dataPlane;
+      }
+    }
+    return null;
+  }
+
+  /**
    * @param endpoint the control endpoint; "https://" is assumed if it has no scheme
    * @param tokenSource source of the SNAP auth token; {@code null} if there is none.
    */
