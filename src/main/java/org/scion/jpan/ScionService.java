@@ -45,6 +45,10 @@ import org.slf4j.LoggerFactory;
  * <p>The default instance is of type ScionService. All other ScionService are of type {@code
  * Scion.CloseableService} which extends {@code AutoCloseable}.
  *
+ * <p>With SNAP, all channels of a service share one client identity, and a new service has a new
+ * one. A channel of a new service should not bind a fixed local port that a channel of a previous
+ * service used: the SNAP data plane would not answer it for several minutes.
+ *
  * @see Scion.CloseableService
  */
 public class ScionService {

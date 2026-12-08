@@ -121,6 +121,12 @@ public final class SnapUnderlay implements Underlay {
   /**
    * Not necessary for SNAP, and binding may actually fail because SNAP needs some time to free up
    * previously used ports.
+   *
+   * <p>The data plane ties a local socket address to the static identity that first used it. All
+   * channels of one {@code ScionService} share an identity, but a new service has a new one: if it
+   * binds a fixed local port that a previous service used, the data plane does not answer its
+   * handshakes until the tunnel of the old identity expires, which takes several minutes. Use a new
+   * (e.g. ephemeral) port, or keep the service.
    */
   @Override
   public boolean usesPortRange() {
