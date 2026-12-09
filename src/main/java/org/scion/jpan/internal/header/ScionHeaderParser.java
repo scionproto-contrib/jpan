@@ -19,6 +19,7 @@ import java.nio.ByteBuffer;
 import org.scion.jpan.Constants;
 import org.scion.jpan.ResponsePath;
 import org.scion.jpan.ScionRuntimeException;
+import org.scion.jpan.ScionUnderlay;
 import org.scion.jpan.Scmp;
 import org.scion.jpan.internal.util.ByteUtil;
 
@@ -73,6 +74,18 @@ public class ScionHeaderParser {
    */
   public static ResponsePath extractResponsePath(
       ByteBuffer data, InetSocketAddress firstHopAddress) {
+    return extractResponsePath(data, firstHopAddress, null);
+  }
+
+  /**
+   * Extracts the path of a received packet; see {@link #extractResponsePath(ByteBuffer,
+   * InetSocketAddress)}.
+   *
+   * @param underlay the underlay of the channel that received the packet, or {@code null}
+   * @return A new ResponsePath.
+   */
+  public static ResponsePath extractResponsePath(
+      ByteBuffer data, InetSocketAddress firstHopAddress, ScionUnderlay underlay) {
     int start = data.position();
 
     int i1 = data.getInt(4);
@@ -131,7 +144,7 @@ public class ScionHeaderParser {
     data.position(start);
     // Swap src and dst.
     return ResponsePath.create(
-        path, dstIsdAs, dstIP, dstPort, srcIsdAs, srcIP, srcPort, firstHopAddress);
+        path, dstIsdAs, dstIP, dstPort, srcIsdAs, srcIP, srcPort, firstHopAddress, underlay);
   }
 
   /**

@@ -44,12 +44,12 @@ public class SelectingDatagramChannel extends ScionDatagramChannel {
   }
 
   public SelectingDatagramChannel(
-      ScionService service,
+      ScionUnderlay underlay,
       DatagramChannel channel,
       PathSelector connectSelector,
       PathSelectorFactory factory)
       throws IOException {
-    super(service, channel, connectSelector, factory);
+    super(underlay, channel, connectSelector, factory);
 
     // selector
     this.selector = super.channel().provider().openSelector();
@@ -109,7 +109,8 @@ public class SelectingDatagramChannel extends ScionDatagramChannel {
         hdrType = receiveExtensionHeader(buffer, hdrType);
 
         InetSocketAddress firstHopAddress = getFirstHopAddress(buffer, srcAddress);
-        ResponsePath path = ScionHeaderParser.extractResponsePath(buffer, firstHopAddress);
+        ResponsePath path =
+            ScionHeaderParser.extractResponsePath(buffer, firstHopAddress, getUnderlay());
         if (hdrType == expectedHdrType) {
           return path;
         }
@@ -157,28 +158,27 @@ public class SelectingDatagramChannel extends ScionDatagramChannel {
   public static class Builder extends ScionDatagramChannel.Builder {
     @Override
     public SelectingDatagramChannel open() throws IOException {
-      // Use defaultService() unless it was set explicitly to null.
-      if (!nullService && service == null) {
-        service = Scion.defaultService();
+      ScionUnderlay effectiveUnderlay = resolveUnderlay();
+      boolean hasService = effectiveUnderlay != null;
+
+      PathSelector effectiveSelector = selector;
+      if (effectiveSelector == null) {
+        effectiveSelector =
+            hasService
+                ? PathSelectorWithRefresh.create(effectiveUnderlay, PathPolicy.DEFAULT)
+                : PathSelectorNull.instance();
       }
 
-      if (selector == null) {
-        if (service == null) {
-          selector = PathSelectorNull.instance();
-        } else {
-          selector = PathSelectorWithRefresh.create(service, PathPolicy.DEFAULT);
-        }
+      PathSelectorFactory effectiveFactory = factory;
+      if (effectiveFactory == null) {
+        effectiveFactory =
+            hasService
+                ? PathSelectorWithRefresh.Factory.create(PathPolicy.DEFAULT)
+                : PathSelectorNull.Factory.instance();
       }
 
-      if (factory == null) {
-        if (service == null) {
-          factory = PathSelectorNull.Factory.instance();
-        } else {
-          factory = PathSelectorWithRefresh.Factory.create(PathPolicy.DEFAULT);
-        }
-      }
-
-      return new SelectingDatagramChannel(service, channel, selector, factory);
+      return new SelectingDatagramChannel(
+          effectiveUnderlay, channel, effectiveSelector, effectiveFactory);
     }
   }
 }

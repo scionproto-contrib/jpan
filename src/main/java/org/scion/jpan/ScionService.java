@@ -22,12 +22,15 @@ import java.net.InetSocketAddress;
 import java.util.*;
 import java.util.stream.Collectors;
 import org.scion.jpan.internal.*;
+import org.scion.jpan.internal.bootstrap.BootstrapResult;
 import org.scion.jpan.internal.bootstrap.DNSHelper;
 import org.scion.jpan.internal.bootstrap.EndhostApiDiscoveryClient;
 import org.scion.jpan.internal.bootstrap.LocalAS;
 import org.scion.jpan.internal.bootstrap.ScionBootstrapper;
 import org.scion.jpan.internal.paths.*;
 import org.scion.jpan.internal.snap.*;
+import org.scion.jpan.internal.udp.DispatcherPortRange;
+import org.scion.jpan.internal.udp.UdpUnderlayProvider;
 import org.scion.jpan.internal.util.Config;
 import org.scion.jpan.internal.util.IPHelper;
 import org.slf4j.Logger;
@@ -45,9 +48,13 @@ import org.slf4j.LoggerFactory;
  * <p>The default instance is of type ScionService. All other ScionService are of type {@code
  * Scion.CloseableService} which extends {@code AutoCloseable}.
  *
- * <p>With SNAP, all channels of a service share one client identity, and a new service has a new
- * one. A channel of a new service should not bind a fixed local port that a channel of a previous
- * service used: the SNAP data plane would not answer it for several minutes.
+ * <p>A service has one or more underlays, see {@link #getUnderlays()}: plain UDP to the border
+ * routers of the local AS, and/or tunnels to SNAPs. Each channel uses exactly one of them, by
+ * default {@link #getDefaultUnderlay()}.
+ *
+ * <p>With SNAP, all channels of a SNAP underlay share one client identity, and a new service has a
+ * new one. A channel of a new service should not bind a fixed local port that a channel of a
+ * previous service used: the SNAP data plane would not answer it for several minutes.
  *
  * @see Scion.CloseableService
  */
@@ -62,7 +69,9 @@ public class ScionService {
   private final ControlServiceGrpc controlService;
   private final PathServiceRpc pathService;
   private final DaemonServiceGrpc daemonService;
-  private final SnapDataPlane snapDataPlane;
+  // UDP first (if any), then SNAPs.
+  private final List<ScionUnderlay> underlays;
+  private final ScionUnderlay defaultUnderlay;
 
   private final Thread shutdownHook;
 
@@ -79,7 +88,26 @@ public class ScionService {
     this.controlService = builder.controlService;
     this.pathService = builder.pathService;
     this.daemonService = builder.daemonService;
-    this.snapDataPlane = builder.snapDataPlane;
+    List<UnderlayProvider> providers = builder.underlays;
+    if (providers == null || providers.isEmpty()) {
+      // E.g. a custom subclass that sets only a LocalAS: plain UDP without border routers.
+      List<Long> isdAses = localAS == null ? Collections.emptyList() : localAS.getIsdAses();
+      providers =
+          Collections.singletonList(
+              new UdpUnderlayProvider(
+                  isdAses, Collections.emptyList(), DispatcherPortRange.createAll()));
+    }
+    List<ScionUnderlay> list = new ArrayList<>();
+    ScionUnderlay def = null;
+    for (UnderlayProvider provider : providers) {
+      ScionUnderlay underlay = new ScionUnderlay(this, provider);
+      list.add(underlay);
+      if (provider == builder.defaultUnderlay) {
+        def = underlay;
+      }
+    }
+    this.underlays = Collections.unmodifiableList(list);
+    this.defaultUnderlay = def != null ? def : list.get(0);
     this.shutdownHook = addShutdownHook();
   }
 
@@ -98,14 +126,18 @@ public class ScionService {
         LOG.info("Bootstrapping with daemon service: {}", addressOrHost);
         addressOrHost = IPHelper.ensurePortOrDefault(addressOrHost, DEFAULT_DAEMON_PORT);
         DaemonServiceGrpc daemonService = DaemonServiceGrpc.create(addressOrHost);
+        BootstrapResult fromDaemon;
         try {
-          localAS = checkStartShim(ScionBootstrapper.fromDaemon(daemonService));
+          fromDaemon = checkStartShim(ScionBootstrapper.fromDaemon(daemonService));
         } catch (RuntimeException e) {
           // If this fails for whatever reason we want to make sure that the channel is closed.
           daemonService.close();
           throw new ScionRuntimeException("Could not connect to daemon at: " + addressOrHost, e);
         }
-        return builder.localAs(localAS).daemonService(daemonService).build();
+        return builder
+            .bootstrap(fromDaemon, fromDaemon.getUdp())
+            .daemonService(daemonService)
+            .build();
       case BOOTSTRAP_PATH_SERVICE:
         LOG.info("Bootstrapping with path service: {}", addressOrHost);
         SnapTokenSource tokenSource = builder.snapTokenSource;
@@ -113,79 +145,97 @@ public class ScionService {
           String token = getExplicitSnapToken(builder);
           tokenSource = isEmpty(token) ? null : SnapTokenSource.ofStatic(token);
         }
-        LocalAS snapOrUdpAS = ScionBootstrapper.fromPathService(addressOrHost, tokenSource);
-        SnapDataPlane snapDataPlane = initializeSnapDataPlaneIfEnabled(snapOrUdpAS);
-        // In "auto" mode without SNAP data plane, the ISD-AS of the SNAP entry would be wrong.
+        BootstrapResult fromPS = ScionBootstrapper.fromPathService(addressOrHost, tokenSource);
+        UnderlayProvider defaultUnderlay;
         PathServiceRpc pathService;
         try {
-          localAS = checkStartShim(snapDataPlane == null ? snapOrUdpAS.withoutSnap() : snapOrUdpAS);
-          pathService = PathServiceRpc.create(localAS);
+          defaultUnderlay = selectDefaultUnderlay(fromPS);
+          checkStartShim(fromPS);
+          pathService = PathServiceRpc.create(fromPS.getLocalAS());
         } catch (RuntimeException e) {
-          if (snapDataPlane != null) {
-            snapDataPlane.close();
-          }
+          fromPS.getUnderlays().forEach(UnderlayProvider::close);
           throw e;
         }
-        return builder
-            .localAs(localAS)
-            .pathService(pathService)
-            .snapDataPlane(snapDataPlane)
-            .build();
+        return builder.bootstrap(fromPS, defaultUnderlay).pathService(pathService).build();
       case BOOTSTRAP_VIA_DNS:
         LOG.info("Bootstrapping control service via DNS: {}", addressOrHost);
-        localAS = checkStartShim(ScionBootstrapper.fromDns(addressOrHost));
-        return builder.localAs(localAS).controlService(ControlServiceGrpc.create(localAS)).build();
+        return buildWithControlService(builder, ScionBootstrapper.fromDns(addressOrHost));
       case BOOTSTRAP_SERVER_IP:
         LOG.info("Bootstrapping control service with IP address: {}", addressOrHost);
-        localAS = checkStartShim(ScionBootstrapper.fromBootstrapServerIP(addressOrHost));
-        return builder.localAs(localAS).controlService(ControlServiceGrpc.create(localAS)).build();
+        return buildWithControlService(
+            builder, ScionBootstrapper.fromBootstrapServerIP(addressOrHost));
       case BOOTSTRAP_TOPO_FILE:
         LOG.info("Bootstrapping control service from file: {}", addressOrHost);
-        localAS = checkStartShim(ScionBootstrapper.fromTopoFile(addressOrHost));
-        return builder.localAs(localAS).controlService(ControlServiceGrpc.create(localAS)).build();
+        return buildWithControlService(builder, ScionBootstrapper.fromTopoFile(addressOrHost));
       default:
         throw new UnsupportedOperationException();
     }
   }
 
-  private static LocalAS checkStartShim(LocalAS localAS) {
+  private static <T extends ScionService> T buildWithControlService(
+      Builder<T> builder, BootstrapResult result) {
+    checkStartShim(result);
+    return builder
+        .bootstrap(result, result.getUdp())
+        .controlService(ControlServiceGrpc.create(result.getLocalAS()))
+        .build();
+  }
+
+  /** Starts the SHIM if there is a UDP underlay, regardless of whether a channel uses it. */
+  private static BootstrapResult checkStartShim(BootstrapResult result) {
+    if (result.getUdp() == null) {
+      return result;
+    }
     // Start SHIM unless we have port range 'ALL'. However, config overrides this setting.
     String config = ScionUtil.getPropertyOrEnv(Constants.PROPERTY_SHIM, Constants.ENV_SHIM);
-    boolean hasAllPorts = localAS.getPortRange().hasPortRangeALL();
+    boolean hasAllPorts = result.getUdp().getPortRange().hasPortRangeALL();
     boolean start = config != null ? Boolean.parseBoolean(config) : !hasAllPorts;
     if (start) {
       Shim.install();
     }
-    return localAS;
+    return result;
+  }
+
+  /**
+   * Selects the default underlay according to the underlay mode: in "snap" and "auto" mode the
+   * first SNAP underlay whose data plane can be retrieved; in "auto" mode the UDP underlay if there
+   * is none.
+   */
+  private static UnderlayProvider selectDefaultUnderlay(BootstrapResult result) {
+    boolean isSnapRequired = Config.getUnderlayMode() == Config.UnderlayMode.SNAP;
+    if (result.getSnaps().isEmpty()) {
+      if (isSnapRequired) {
+        throw new ScionRuntimeException("No SNAP control endpoint is available");
+      }
+      return result.getUdp();
+    }
+    for (SnapUnderlayProvider snap : result.getSnaps()) {
+      if (snap.resolve() != null) {
+        return snap;
+      }
+    }
+    List<String> addresses =
+        result.getSnaps().stream()
+            .flatMap(snap -> snap.getAddresses().stream())
+            .collect(Collectors.toList());
+    if (isSnapRequired) {
+      throw new ScionRuntimeException(
+          "SNAP is required, but the SNAP data plane address could not be retrieved from "
+              + addresses);
+    }
+    if (result.getUdp() == null) {
+      throw new ScionRuntimeException(
+          "No usable underlay: no SNAP data plane could be retrieved from "
+              + addresses
+              + " and there is no UDP underlay");
+    }
+    return result.getUdp();
   }
 
   protected static void setDefaultService(ScionService newDefaultService) {
     synchronized (LOCK) {
       defaultService = newDefaultService;
     }
-  }
-
-  private static SnapDataPlane initializeSnapDataPlaneIfEnabled(LocalAS localAS) {
-    if (!Config.isUnderlaySnapAllowed()) {
-      return null;
-    }
-    boolean isSnapRequired = Config.getUnderlayMode() == Config.UnderlayMode.SNAP;
-    List<SnapControlClient> controlClients = SnapControlClient.create(localAS);
-    if (controlClients.isEmpty()) {
-      if (isSnapRequired) {
-        throw new ScionRuntimeException("No SNAP control endpoint is available");
-      }
-      return null;
-    }
-    SnapDataPlane dataPlane = SnapControlClient.getDataPlane(controlClients);
-    if (dataPlane == null && isSnapRequired) {
-      throw new ScionRuntimeException(
-          "SNAP is required, but the SNAP data plane address could not be retrieved from "
-              + controlClients.stream()
-                  .map(SnapControlClient::getUrl)
-                  .collect(Collectors.toList()));
-    }
-    return dataPlane;
   }
 
   /**
@@ -453,8 +503,8 @@ public class ScionService {
     if (pathService != null) {
       pathService.close();
     }
-    if (snapDataPlane != null) {
-      snapDataPlane.close();
+    for (ScionUnderlay underlay : underlays) {
+      underlay.getProvider().close();
     }
     if (localAS != null) {
       // Stops the renewal of a token obtained with an API key.
@@ -533,6 +583,20 @@ public class ScionService {
   }
 
   /**
+   * Request paths for a given underlay of this service. They can only be used on channels of that
+   * underlay.
+   *
+   * @param dstAddress Destination IP address. Must belong to a SCION enabled end host.
+   * @param underlay an underlay of this service, see {@link #getUnderlays()}
+   * @return All paths returned by the path service.
+   * @throws IllegalArgumentException if the underlay is null or belongs to another service
+   */
+  public List<Path> getPaths(ScionSocketAddress dstAddress, ScionUnderlay underlay) {
+    ScionAddress dst = ScionAddress.create(dstAddress.getIsdAs(), dstAddress.getAddress());
+    return getPaths(dst, dstAddress.getPort(), underlay);
+  }
+
+  /**
    * Request paths to the same destination as the provided path.
    *
    * @param path A path
@@ -567,6 +631,23 @@ public class ScionService {
   }
 
   /**
+   * Resolves the address to a SCION address and requests paths for a given underlay of this
+   * service. They can only be used on channels of that underlay.
+   *
+   * @param hostName Destination host name
+   * @param port Destination port
+   * @param underlay an underlay of this service, see {@link #getUnderlays()}
+   * @return All paths returned by the path service.
+   * @throws ScionException if the DNS/TXT lookup did not return a (valid) SCION address.
+   * @throws IllegalArgumentException if the underlay is null or belongs to another service
+   */
+  public List<Path> lookupPaths(String hostName, int port, ScionUnderlay underlay)
+      throws ScionException {
+    checkUnderlay(underlay);
+    return getPaths(AddressLookupService.lookupAddress(hostName), port, underlay);
+  }
+
+  /**
    * Resolves the address to a SCION address, request paths, and selects a path using the policy.
    *
    * @param dstAddr Destination address
@@ -578,36 +659,72 @@ public class ScionService {
   }
 
   /**
-   * Request paths from the local ISD/AS to the destination.
+   * Request paths from the local ISD/AS to the destination, for the default underlay.
    *
    * @param dstAddress Destination SCION address
    * @return All paths returned by the path service.
    */
   private List<Path> getPaths(ScionAddress dstAddress, int dstPort) {
-    List<PathMetadata> paths = getPathList(dstAddress.getIsdAs());
+    return getPaths(dstAddress, dstPort, getDefaultUnderlay());
+  }
+
+  private List<Path> getPaths(ScionAddress dstAddress, int dstPort, ScionUnderlay underlay) {
+    checkUnderlay(underlay);
+    UnderlayProvider provider = underlay.getProvider();
+    InetAddress dstIP = dstAddress.getInetAddress();
+    List<PathMetadata> paths = getPathList(provider.getLocalIsdAses(), dstAddress.getIsdAs());
     List<Path> scionPaths = new ArrayList<>(paths.size());
-    boolean isSnap = snapDataPlane != null;
     for (PathMetadata meta : paths) {
-      scionPaths.add(
-          RequestPath.create(meta, dstAddress.getInetAddress(), dstPort, localAS, isSnap));
+      InetSocketAddress firstHop = provider.getFirstHop(meta, dstIP, dstPort);
+      scionPaths.add(RequestPath.create(meta, dstIP, dstPort, firstHop, underlay));
     }
     return scionPaths;
   }
 
   /**
-   * @return local ISD/AS. If multiple are available, it will return a random one.
+   * @throws IllegalArgumentException if the underlay does not belong to this service.
+   */
+  private void checkUnderlay(ScionUnderlay underlay) {
+    if (underlay == null) {
+      throw new IllegalArgumentException("The underlay is null");
+    }
+    if (underlay.getService() != this) {
+      throw new IllegalArgumentException("The underlay belongs to a different ScionService");
+    }
+  }
+
+  /**
+   * @return the underlays of this service: UDP first (if available), then SNAPs in order of
+   *     preference.
+   */
+  public List<ScionUnderlay> getUnderlays() {
+    return underlays;
+  }
+
+  /**
+   * @return the underlay that channels use unless another one is set explicitly. It is selected
+   *     when the service is created, according to the underlay mode ({@code
+   *     org.scion.underlay.mode}).
+   */
+  public ScionUnderlay getDefaultUnderlay() {
+    return defaultUnderlay;
+  }
+
+  /**
+   * @return local ISD/AS of the default underlay. If multiple are available, it will return the
+   *     first one.
    * @deprecated To be removed in 0.8.0.
    */
   @Deprecated
   public long getLocalIsdAs() {
-    return localAS.getIsdAs();
+    return getLocalIsdAsList().get(0);
   }
 
   /**
-   * @return all local ISD/ASes
+   * @return all local ISD/ASes of the default underlay, see {@link ScionUnderlay#getLocalIsdAses()}
    */
   public List<Long> getLocalIsdAsList() {
-    return localAS.getIsdAses();
+    return getDefaultUnderlay().getLocalIsdAses();
   }
 
   /**
@@ -619,18 +736,18 @@ public class ScionService {
     return AddressLookupService.getIsdAs(hostName);
   }
 
-  private List<PathMetadata> getPathList(long dstIsdAs) {
+  private List<PathMetadata> getPathList(List<Long> srcIsdAses, long dstIsdAs) {
     List<PathMetadata> list;
     if (pathService != null) {
       // query path service (new endhost API)
       list = new ArrayList<>();
-      for (Long srcIsdAs : getLocalIsdAsList()) {
+      for (Long srcIsdAs : srcIsdAses) {
         list.addAll(getPathList(srcIsdAs, dstIsdAs));
       }
     } else {
       // query daemon or control service
       // TODO implement multi-ISD capability
-      list = getPathList(getLocalIsdAs(), dstIsdAs);
+      list = getPathList(srcIsdAses.get(0), dstIsdAs);
     }
     return list;
   }
@@ -652,18 +769,6 @@ public class ScionService {
     return list;
   }
 
-  LocalAS.DispatcherPortRange getLocalPortRange() {
-    return localAS.getPortRange();
-  }
-
-  protected InetSocketAddress getBorderRouterAddress(int interfaceID) {
-    return localAS.getBorderRouterAddress(interfaceID);
-  }
-
-  protected SnapDataPlane getSnapDataPlane() {
-    return snapDataPlane;
-  }
-
   protected ControlServiceGrpc getControlServiceConnection() {
     return controlService;
   }
@@ -681,7 +786,8 @@ public class ScionService {
     protected ControlServiceGrpc controlService;
     protected PathServiceRpc pathService;
     protected DaemonServiceGrpc daemonService;
-    SnapDataPlane snapDataPlane;
+    List<UnderlayProvider> underlays;
+    UnderlayProvider defaultUnderlay;
     String snapApiToken;
     // Set by the bootstrap, takes precedence over snapApiToken.
     SnapTokenSource snapTokenSource;
@@ -715,8 +821,10 @@ public class ScionService {
       return this;
     }
 
-    Builder<T> snapDataPlane(SnapDataPlane snapDataPlane) {
-      this.snapDataPlane = snapDataPlane;
+    Builder<T> bootstrap(BootstrapResult result, UnderlayProvider defaultUnderlay) {
+      this.localAS = result.getLocalAS();
+      this.underlays = result.getUnderlays();
+      this.defaultUnderlay = defaultUnderlay;
       return this;
     }
 

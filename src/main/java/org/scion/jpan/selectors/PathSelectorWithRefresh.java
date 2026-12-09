@@ -60,6 +60,7 @@ public class PathSelectorWithRefresh implements PathSelector {
   private final Runnable timerTask;
   private final List<Future<?>> timerFutures = new CopyOnWriteArrayList<>();
   protected final ScionService service;
+  private final ScionUnderlay underlay;
   private ScionSocketAddress dstAddress = null;
   private PathPolicy pathPolicy;
 
@@ -161,6 +162,24 @@ public class PathSelectorWithRefresh implements PathSelector {
     return new PathSelectorWithRefresh(service, policy);
   }
 
+  /**
+   * @param underlay the underlay whose paths the selector returns
+   * @param policy the path policy
+   * @return a new path selector
+   */
+  public static PathSelectorWithRefresh create(ScionUnderlay underlay, PathPolicy policy) {
+    return new PathSelectorWithRefresh(
+        underlay,
+        policy,
+        Config.getPathExpiryMarginSeconds() * 1000,
+        Config.getPathPollingIntervalSeconds() * 1000);
+  }
+
+  public static PathSelectorWithRefresh create(
+      ScionUnderlay underlay, PathPolicy policy, int expirationMarginMs, int pathPollIntervalMs) {
+    return new PathSelectorWithRefresh(underlay, policy, expirationMarginMs, pathPollIntervalMs);
+  }
+
   protected PathSelectorWithRefresh(ScionService service, PathPolicy policy) {
     this(
         service,
@@ -169,12 +188,36 @@ public class PathSelectorWithRefresh implements PathSelector {
         Config.getPathPollingIntervalSeconds() * 1000);
   }
 
+  /** Uses the default underlay of the service. */
   protected PathSelectorWithRefresh(
       ScionService service, PathPolicy policy, int expirationMarginMs, int pathPollIntervalMs) {
+    this(service, null, policy, expirationMarginMs, pathPollIntervalMs);
+  }
+
+  protected PathSelectorWithRefresh(
+      ScionUnderlay underlay, PathPolicy policy, int expirationMarginMs, int pathPollIntervalMs) {
+    this(
+        underlay == null ? null : underlay.getService(),
+        underlay,
+        policy,
+        expirationMarginMs,
+        pathPollIntervalMs);
+  }
+
+  /**
+   * @param underlay the underlay, or {@code null} for the default underlay of the service
+   */
+  private PathSelectorWithRefresh(
+      ScionService service,
+      ScionUnderlay underlay,
+      PathPolicy policy,
+      int expirationMarginMs,
+      int pathPollIntervalMs) {
     if (service == null) {
       throw new IllegalArgumentException();
     }
     this.service = service;
+    this.underlay = underlay;
     this.dstAddress = null;
     this.pathPolicy = policy;
     this.configPathPollIntervalMs = pathPollIntervalMs;
@@ -207,7 +250,9 @@ public class PathSelectorWithRefresh implements PathSelector {
     // 3) Consider retrying path that were broken TODO
 
     // 1) Get new paths from the service
-    List<Path> newPaths2 = pathPolicy.filter(service.getPaths(dstAddress));
+    List<Path> paths =
+        underlay == null ? service.getPaths(dstAddress) : service.getPaths(dstAddress, underlay);
+    List<Path> newPaths2 = pathPolicy.filter(paths);
     availablePaths.clear();
     int n = 0;
     for (Path p : newPaths2) {
@@ -446,6 +491,11 @@ public class PathSelectorWithRefresh implements PathSelector {
 
     public PathSelector createPathSelector(ScionService service) {
       return PathSelectorWithRefresh.create(service, getDefaultPolicy());
+    }
+
+    @Override
+    public PathSelector createPathSelector(ScionUnderlay underlay) {
+      return PathSelectorWithRefresh.create(underlay, getDefaultPolicy());
     }
   }
 }

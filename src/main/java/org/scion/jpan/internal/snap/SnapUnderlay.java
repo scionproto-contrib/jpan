@@ -39,17 +39,10 @@ public final class SnapUnderlay implements Underlay {
   }
 
   /**
-   * @param dp the service's SNAP data plane, see {@code ScionService.getSnapDataPlane()}. It is
-   *     {@code null} if the service does not use SNAP; whether that is acceptable for the
-   *     configured underlay mode has been checked when the service was created.
+   * @param dp the SNAP data plane, see {@link SnapUnderlayProvider#resolve()}
    * @param channel the channel for the tunnel, or {@code null} for a new IPv4 channel
-   * @return {@code null} if {@code dp} is {@code null} -- callers should treat that as "use a plain
-   *     UDP underlay instead."
    */
-  public static SnapUnderlay tryCreate(SnapDataPlane dp, DatagramChannel channel) {
-    if (dp == null) {
-      return null;
-    }
+  static SnapUnderlay create(SnapDataPlane dp, DatagramChannel channel) {
     SnapTunnel tunnel =
         SnapTunnel.builder(dp.getAddress(), dp.getSnapStaticX25519())
             .channel(channel)
@@ -114,21 +107,6 @@ public final class SnapUnderlay implements Underlay {
   @Override
   public void onBound() throws IOException {
     tunnel.ensureUsableSession();
-  }
-
-  /**
-   * Not necessary for SNAP, and binding may actually fail because SNAP needs some time to free up
-   * previously used ports.
-   *
-   * <p>The data plane ties a local socket address to the static identity that first used it. All
-   * channels of one {@code ScionService} share an identity, but a new service has a new one: if it
-   * binds a fixed local port that a previous service used, the data plane does not answer its
-   * handshakes until the tunnel of the old identity expires, which takes several minutes. Use a new
-   * (e.g. ephemeral) port, or keep the service.
-   */
-  @Override
-  public boolean usesPortRange() {
-    return false;
   }
 
   @Override

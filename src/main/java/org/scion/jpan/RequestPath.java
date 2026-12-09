@@ -16,7 +16,6 @@ package org.scion.jpan;
 
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
-import org.scion.jpan.internal.bootstrap.LocalAS;
 
 /**
  * A RequestPath is a Path with additional meta information such as bandwidth, latency or geo
@@ -32,23 +31,25 @@ public class RequestPath extends Path {
     return new RequestPath(metadata, firstHop, dstIP, dstPort);
   }
 
+  /**
+   * @param firstHop the first hop, see {@code UnderlayProvider.getFirstHop()}
+   * @param underlay the underlay that the path is for
+   */
   static RequestPath create(
-      PathMetadata metadata, InetAddress dstIP, int dstPort, LocalAS localAS, boolean isSnap) {
-    // path length 0 means "local AS"
-    InetSocketAddress firstHop;
-    if (isSnap) {
-      // With SNAP the first hop depends on the SNAP DP node that a socket uses
-      firstHop = null;
-    } else if (metadata.getRawPath().length == 0) {
-      firstHop = new InetSocketAddress(dstIP, dstPort);
-    } else {
-      int interfaceId = (int) metadata.getInterfaces().get(0).getId();
-      firstHop = localAS.getBorderRouterAddress(interfaceId);
-      if (firstHop == null) {
-        throw new ScionRuntimeException("No router found with interface ID " + interfaceId);
-      }
-    }
-    return create(metadata, dstIP, dstPort, firstHop);
+      PathMetadata metadata,
+      InetAddress dstIP,
+      int dstPort,
+      InetSocketAddress firstHop,
+      ScionUnderlay underlay) {
+    return new RequestPath(
+        metadata,
+        metadata.getRawPath(),
+        firstHop,
+        metadata.getSrcIdsAs(),
+        metadata.getDstIdsAs(),
+        dstIP,
+        dstPort,
+        underlay);
   }
 
   @Override
@@ -60,7 +61,8 @@ public class RequestPath extends Path {
         getLocalIsdAs(),
         getRemoteIsdAs(),
         dstIP,
-        dstPort);
+        dstPort,
+        getUnderlay());
   }
 
   protected RequestPath(
@@ -77,7 +79,19 @@ public class RequestPath extends Path {
       InetAddress dstIP,
       int dstPort) {
     // Constructor that allows inserting a rawPath different from the metadata rawPath.
-    super(rawPath, firstHop, srcIsdAs, dstIsdAs, dstIP, dstPort);
+    this(metadata, rawPath, firstHop, srcIsdAs, dstIsdAs, dstIP, dstPort, null);
+  }
+
+  protected RequestPath(
+      PathMetadata metadata,
+      byte[] rawPath,
+      InetSocketAddress firstHop,
+      long srcIsdAs,
+      long dstIsdAs,
+      InetAddress dstIP,
+      int dstPort,
+      ScionUnderlay underlay) {
+    super(rawPath, firstHop, srcIsdAs, dstIsdAs, dstIP, dstPort, underlay);
     this.metadata = metadata;
   }
 

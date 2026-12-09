@@ -5,10 +5,24 @@ How a channel sends and receives via SNAP. For the services and bootstrap, see
 
 ## Underlay
 
-`AbstractScionChannel` sends and receives through an `Underlay`, either `UdpUnderlay` (plain UDP,
-with NAT mapping/STUN) or `SnapUnderlay` (SNAP tunnel). The channel chooses it once, in
-`createUnderlay()`: `SnapUnderlay` if the service has a SNAP data plane, otherwise `UdpUnderlay`.
-`ScmpResponder` always uses UDP. Apart from this choice, channels contain no SNAP-specific code.
+A `ScionService` has one or more underlays (`ScionService.getUnderlays()`): at most one UDP
+underlay (the border routers of the local AS) and one SNAP underlay per set of SNAP control nodes
+that serve the same ISD-ASes. Each is a public `ScionUnderlay`, backed by an internal
+`UnderlayProvider` (`UdpUnderlayProvider`, `SnapUnderlayProvider`). The provider knows everything
+that does not depend on a channel: the local ISD-ASes, the first hop of a path, the dispatcher port
+range, and, for SNAP, the data plane.
+
+A channel uses exactly one underlay for its whole lifetime: the one given to its builder
+(`ScionDatagramChannel.Builder.underlay()`), otherwise the service's default underlay
+(`ScionService.getDefaultUnderlay()`). The provider creates the channel's `Underlay`, either
+`UdpUnderlay` (plain UDP, with NAT mapping/STUN) or `SnapUnderlay` (SNAP tunnel). Apart from this,
+channels contain no SNAP-specific code. `ScmpResponder` only supports UDP, because it reads its
+`DatagramChannel` directly.
+
+Paths are specific to an underlay: `ScionService.getPaths(..., underlay)` returns paths with the
+first hop and local ISD-AS of that underlay, and `Path.getUnderlay()` tells which one. A channel
+rejects (`IllegalArgumentException`) a path of another underlay. Paths without underlay (created
+manually, or received by a channel without service) are still accepted.
 
 Differences of `SnapUnderlay`:
 - Every packet is sent through the tunnel; the first hop of the path is ignored.

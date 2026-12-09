@@ -58,6 +58,26 @@ public class ResponsePath extends Path {
         rawPath, srcIsdAs, srcIP, srcPort, dstIsdAs, dstIP, dstPort, firstHopAddress);
   }
 
+  /**
+   * For internal use: creates the path of a received packet.
+   *
+   * @param underlay the underlay of the channel that received the packet, or {@code null}
+   * @return new path
+   */
+  public static ResponsePath create(
+      byte[] rawPath,
+      long srcIsdAs,
+      InetAddress srcIP,
+      int srcPort,
+      long dstIsdAs,
+      InetAddress dstIP,
+      int dstPort,
+      InetSocketAddress firstHopAddress,
+      ScionUnderlay underlay) {
+    return new ResponsePath(
+        rawPath, srcIsdAs, srcIP, srcPort, dstIsdAs, dstIP, dstPort, firstHopAddress, underlay);
+  }
+
   protected ResponsePath(
       byte[] rawPath,
       long srcIsdAs,
@@ -67,7 +87,20 @@ public class ResponsePath extends Path {
       InetAddress dstIP,
       int dstPort,
       InetSocketAddress firstHop) {
-    super(rawPath, firstHop, srcIsdAs, dstIsdAs, dstIP, dstPort);
+    this(rawPath, srcIsdAs, srcIP, srcPort, dstIsdAs, dstIP, dstPort, firstHop, null);
+  }
+
+  protected ResponsePath(
+      byte[] rawPath,
+      long srcIsdAs,
+      InetAddress srcIP,
+      int srcPort,
+      long dstIsdAs,
+      InetAddress dstIP,
+      int dstPort,
+      InetSocketAddress firstHop,
+      ScionUnderlay underlay) {
+    super(rawPath, firstHop, srcIsdAs, dstIsdAs, dstIP, dstPort, underlay);
     this.srcAddress = srcIP;
     this.srcPort = srcPort;
   }
@@ -82,7 +115,8 @@ public class ResponsePath extends Path {
         getRemoteIsdAs(),
         dstIP,
         dstPort,
-        getFirstHopAddress());
+        getFirstHopAddress(),
+        getUnderlay());
   }
 
   @Override

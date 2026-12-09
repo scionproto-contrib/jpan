@@ -51,7 +51,7 @@ public class ScionBootstrapper {
    *
    * @return default instance
    */
-  public static synchronized LocalAS fromDns(String hostName) {
+  public static synchronized BootstrapResult fromDns(String hostName) {
     InetSocketAddress address = DNSHelper.getScionDiscoveryAddress(hostName, null);
     if (address == null) {
       throw new ScionRuntimeException("No valid DNS NAPTR or SOA entry found for: " + hostName);
@@ -59,27 +59,27 @@ public class ScionBootstrapper {
     return fromBootstrapServerIP(IPHelper.toString(address));
   }
 
-  public static synchronized LocalAS fromBootstrapServerIP(String topoHostAndPort) {
+  public static synchronized BootstrapResult fromBootstrapServerIP(String topoHostAndPort) {
     String topoServer = IPHelper.ensurePortOrDefault(topoHostAndPort, 8041);
     return LocalAsFromFile.create(
         fetchFile(topoServer, TOPOLOGY_ENDPOINT), TrcStore.create(topoServer));
   }
 
-  public static synchronized LocalAS fromTopoFile(String fileName) {
+  public static synchronized BootstrapResult fromTopoFile(String fileName) {
     java.nio.file.Path file = Paths.get(fileName);
     return readTopoFile(file);
   }
 
-  public static synchronized LocalAS fromDaemon(DaemonServiceGrpc daemonService) {
+  public static synchronized BootstrapResult fromDaemon(DaemonServiceGrpc daemonService) {
     return LocalAsFromDaemon.create(daemonService, TrcStore.createEmpty());
   }
 
-  public static synchronized LocalAS fromPathService(
+  public static synchronized BootstrapResult fromPathService(
       String addressOrHost, SnapTokenSource tokenSource) {
     return LocalAsFromPathService.create(addressOrHost, tokenSource, TrcStore.createEmpty());
   }
 
-  private static LocalAS readTopoFile(java.nio.file.Path file) {
+  private static BootstrapResult readTopoFile(java.nio.file.Path file) {
     try {
       if (!Files.exists(file)) {
         // fallback, try resource folder
@@ -99,8 +99,9 @@ public class ScionBootstrapper {
     } catch (IOException e) {
       throw new ScionRuntimeException("Error reading topology file: " + file.toAbsolutePath(), e);
     }
-    LocalAS topo = LocalAsFromFile.create(contentBuilder.toString(), TrcStore.createEmpty());
-    if (topo.getControlServices().isEmpty()) {
+    BootstrapResult topo =
+        LocalAsFromFile.create(contentBuilder.toString(), TrcStore.createEmpty());
+    if (topo.getLocalAS().getControlServices().isEmpty()) {
       throw new ScionRuntimeException("No control service found in topology file: " + file);
     }
     return topo;

@@ -28,6 +28,8 @@ public abstract class Path {
   private final InetSocketAddress firstHop;
   private final long srcIsdAs;
   private final ScionPathAddress dstAddress;
+  // null if unknown, e.g. for paths that were created without a ScionService.
+  private final ScionUnderlay underlay;
 
   protected Path(
       byte[] rawPath,
@@ -36,10 +38,22 @@ public abstract class Path {
       long dstIsdAs,
       InetAddress dstIP,
       int dstPort) {
+    this(rawPath, firstHop, srcIsdAs, dstIsdAs, dstIP, dstPort, null);
+  }
+
+  protected Path(
+      byte[] rawPath,
+      InetSocketAddress firstHop,
+      long srcIsdAs,
+      long dstIsdAs,
+      InetAddress dstIP,
+      int dstPort,
+      ScionUnderlay underlay) {
     this.pathRaw = rawPath;
     this.firstHop = firstHop;
     this.dstAddress = ScionPathAddress.from(this, dstIsdAs, dstIP, dstPort);
     this.srcIsdAs = srcIsdAs;
+    this.underlay = underlay;
   }
 
   /**
@@ -62,6 +76,14 @@ public abstract class Path {
 
   public long getLocalIsdAs() {
     return srcIsdAs;
+  }
+
+  /**
+   * @return the underlay that this path was created for, or {@code null} if unknown. A path can
+   *     only be used on channels of its underlay.
+   */
+  public ScionUnderlay getUnderlay() {
+    return underlay;
   }
 
   public int getRemotePort() {

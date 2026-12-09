@@ -24,6 +24,7 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
@@ -208,7 +209,7 @@ class SnapControlClientWhiteboxTest {
   }
 
   @Test
-  void getDataPlane_list_fallsBackToNextControlService() throws Exception {
+  void underlayProvider_backups_fallsBackToNextControlService() throws Exception {
     ControlService.GetSnapDataPlaneAddressResponse valid =
         ControlService.GetSnapDataPlaneAddressResponse.newBuilder()
             .setAddress("127.0.0.1:12345")
@@ -216,19 +217,38 @@ class SnapControlClientWhiteboxTest {
             .setSnapStaticX25519(ByteString.copyFrom(new byte[32]))
             .build();
     String url = startServer(protoResponse(valid.toByteArray()));
-    SnapControlClient dead = new SnapControlClient("http://127.0.0.1:" + findDeadPort(), null);
-    SnapControlClient alive = new SnapControlClient(url, null);
+    String dead = "http://127.0.0.1:" + findDeadPort();
+    List<Long> isdAses = Collections.singletonList(42L);
 
-    SnapDataPlane dataPlane = SnapControlClient.getDataPlane(Arrays.asList(dead, alive));
+    SnapUnderlayProvider provider =
+        new SnapUnderlayProvider(Arrays.asList(dead, url), isdAses, null);
     try {
+      assertEquals(Arrays.asList(dead, url), provider.getAddresses());
+      assertNull(provider.getDataPlaneIfResolved());
+      SnapDataPlane dataPlane = provider.resolve();
       assertNotNull(dataPlane);
       assertEquals(new InetSocketAddress("127.0.0.1", 12345), dataPlane.getAddress());
+      assertSame(dataPlane, provider.getDataPlaneIfResolved());
     } finally {
-      if (dataPlane != null) {
-        dataPlane.close();
-      }
+      provider.close();
     }
-    assertNull(SnapControlClient.getDataPlane(Collections.singletonList(dead)));
+    assertThrows(IllegalStateException.class, provider::resolve);
+    assertThrows(IOException.class, () -> provider.createUnderlay(null));
+  }
+
+  @Test
+  void underlayProvider_unreachable_createUnderlayThrows() throws Exception {
+    String dead = "http://127.0.0.1:" + findDeadPort();
+    SnapUnderlayProvider provider =
+        new SnapUnderlayProvider(
+            Collections.singletonList(dead), Collections.singletonList(42L), null);
+    try {
+      assertNull(provider.resolve());
+      IOException e = assertThrows(IOException.class, () -> provider.createUnderlay(null));
+      assertTrue(e.getMessage().contains(dead), e.getMessage());
+    } finally {
+      provider.close();
+    }
   }
 
   // -------------------------------------------------------------------------

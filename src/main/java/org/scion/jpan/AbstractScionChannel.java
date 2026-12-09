@@ -24,15 +24,15 @@ import java.nio.channels.DatagramChannel;
 import java.nio.channels.NotYetConnectedException;
 import java.nio.channels.SelectionKey;
 import java.nio.channels.Selector;
+import java.util.HashSet;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import org.scion.jpan.internal.*;
-import org.scion.jpan.internal.bootstrap.LocalAS;
 import org.scion.jpan.internal.header.ExtensionHeader;
 import org.scion.jpan.internal.header.HeaderConstants;
 import org.scion.jpan.internal.header.ScionHeaderParser;
 import org.scion.jpan.internal.header.ScmpParser;
-import org.scion.jpan.internal.snap.SnapUnderlay;
+import org.scion.jpan.internal.udp.DispatcherPortRange;
 import org.scion.jpan.internal.udp.UdpUnderlay;
 import org.scion.jpan.internal.util.ByteUtil;
 import org.scion.jpan.internal.util.Config;
@@ -62,54 +62,48 @@ abstract class AbstractScionChannel<C extends AbstractScionChannel<?>> implement
   private final PathSelector pathSelectorForConnect;
   private PathSelector pathSelectorForConnectPath;
   private final PathSelectorFactory pathSelectorFactory;
-  // Plain UDP or a SNAP tunnel; it owns `channel`.
+  // The underlay of `service` that this channel uses; null iff `service` is null.
+  private final ScionUnderlay scionUnderlay;
+  // This channel's instance of `scionUnderlay`: plain UDP or a SNAP tunnel; it owns `channel`.
   private final Underlay underlay;
 
+  /**
+   * @param scionUnderlay the underlay to use; its service is the service of the channel. {@code
+   *     null} for a channel without ScionService, which uses plain UDP.
+   * @param channel the channel to use, or {@code null} for a new one
+   * @throws IOException e.g. if the SNAP data plane cannot be resolved
+   */
   protected AbstractScionChannel(
-      ScionService service,
+      ScionUnderlay scionUnderlay,
       java.nio.channels.DatagramChannel channel,
       PathSelector connectSelector,
-      PathSelectorFactory pathSelectorFactory) {
-    this(service, createUnderlay(service, channel), connectSelector, pathSelectorFactory);
-  }
-
-  /** For channels that always use plain UDP, see {@link #createUdpUnderlay}. */
-  AbstractScionChannel(
-      ScionService service,
-      Underlay underlay,
-      PathSelector connectSelector,
-      PathSelectorFactory pathSelectorFactory) {
-    this.underlay = underlay;
+      PathSelectorFactory pathSelectorFactory)
+      throws IOException {
+    this.scionUnderlay = scionUnderlay;
+    this.underlay = createUnderlay(scionUnderlay, channel);
     this.channel = underlay.channel();
-    this.service = service;
+    this.service = scionUnderlay == null ? null : scionUnderlay.getService();
     this.bufferReceive = ByteBuffer.allocateDirect(2000);
     this.bufferSend = ByteBuffer.allocateDirect(2000);
     this.pathSelectorForConnect = connectSelector;
     this.pathSelectorFactory = pathSelectorFactory;
   }
 
-  /**
-   * Uses a SNAP tunnel if the service has a SNAP data plane (and SNAP is allowed), otherwise plain
-   * UDP.
-   *
-   * @param channel the channel to use, or {@code null} for a new one
-   */
-  private static Underlay createUnderlay(ScionService service, DatagramChannel channel) {
-    if (service != null) {
-      SnapUnderlay snap = SnapUnderlay.tryCreate(service.getSnapDataPlane(), channel);
-      if (snap != null) {
-        return snap;
-      }
+  private static Underlay createUnderlay(ScionUnderlay scionUnderlay, DatagramChannel channel)
+      throws IOException {
+    if (scionUnderlay == null) {
+      // Without service, we have no border routers.
+      return new UdpUnderlay(null, channel);
     }
-    return createUdpUnderlay(service, channel);
+    return scionUnderlay.getProvider().createUnderlay(channel);
   }
 
-  static Underlay createUdpUnderlay(ScionService service, DatagramChannel channel) {
-    try {
-      return new UdpUnderlay(service == null ? null : service.getLocalAS(), channel);
-    } catch (IOException e) {
-      throw new ScionRuntimeException(e);
-    }
+  /**
+   * @param service the service, or {@code null}
+   * @return the default underlay of the service, or {@code null} if the service is {@code null}.
+   */
+  static ScionUnderlay defaultUnderlay(ScionService service) {
+    return service == null ? null : service.getDefaultUnderlay();
   }
 
   protected void configureBlocking(boolean block) throws IOException {
@@ -173,7 +167,7 @@ abstract class AbstractScionChannel<C extends AbstractScionChannel<?>> implement
 
   protected PathSelector createPathSelector(InetSocketAddress remote) throws IOException {
     ScionSocketAddress remoteSSA = service.lookup(remote);
-    PathSelector ps = pathSelectorFactory.createPathSelector(service);
+    PathSelector ps = pathSelectorFactory.createPathSelector(scionUnderlay);
     ps.open(remoteSSA);
     return ps;
   }
@@ -189,6 +183,14 @@ abstract class AbstractScionChannel<C extends AbstractScionChannel<?>> implement
     synchronized (stateLock) {
       return this.service;
     }
+  }
+
+  /**
+   * @return the underlay that this channel uses, or {@code null} if the channel has no ScionService
+   *     (it then uses plain UDP).
+   */
+  public ScionUnderlay getUnderlay() {
+    return scionUnderlay;
   }
 
   protected DatagramChannel channel() {
@@ -210,8 +212,10 @@ abstract class AbstractScionChannel<C extends AbstractScionChannel<?>> implement
   protected void ensureBound() throws IOException {
     synchronized (stateLock) {
       if (localAddress == null) {
-        LocalAS.DispatcherPortRange ports = getService().getLocalPortRange();
-        if (underlay.usesPortRange() && ports.hasPortRange()) {
+        DispatcherPortRange ports =
+            scionUnderlay == null ? null : scionUnderlay.getProvider().getPortRange();
+        // With port range "ALL", any port works, so we use an ephemeral port.
+        if (ports != null && ports.hasPortRange() && !ports.hasPortRangeALL()) {
           // This is a bit ugly, we iterate through all ports to find a free one.
           int min = ports.getPortMin();
           int max = ports.getPortMax();
@@ -403,6 +407,7 @@ abstract class AbstractScionChannel<C extends AbstractScionChannel<?>> implement
       // Technically we could probably allow this, but it feels like an abuse of the API,
       throw new IllegalStateException("The path must be a request path.");
     }
+    checkPathUnderlay(path);
 
     synchronized (stateLock) {
       checkConnected(false);
@@ -491,7 +496,8 @@ abstract class AbstractScionChannel<C extends AbstractScionChannel<?>> implement
         // invalid router ID -> drop packet
         continue;
       }
-      ResponsePath path = ScionHeaderParser.extractResponsePath(buffer, firstHopAddress);
+      ResponsePath path =
+          ScionHeaderParser.extractResponsePath(buffer, firstHopAddress, scionUnderlay);
       if (hdrType.code() == expectedHdrTypeId) {
         return path;
       } else if (hdrType == HeaderConstants.HdrTypes.SCMP) {
@@ -783,6 +789,7 @@ abstract class AbstractScionChannel<C extends AbstractScionChannel<?>> implement
   protected void buildHeader(
       ByteBuffer buffer, Path path, int payloadLength, int hdrTypeId, ByteUtil.MutInt port)
       throws IOException {
+    checkPathUnderlay(path);
     synchronized (stateLock) {
       // We need to be bound to a local port in order to have a valid local address.
       // This may be necessary for getSourceAddress(), but it is definitely necessary for
@@ -814,6 +821,34 @@ abstract class AbstractScionChannel<C extends AbstractScionChannel<?>> implement
           hdrTypeId,
           cfgTrafficClass);
       ScionHeaderParser.writePath(buffer, rawPath);
+    }
+  }
+
+  /**
+   * Checks that the path can be used with this channel's underlay. A path is compatible if it has
+   * no underlay, if the channel has no underlay (no ScionService), or if both underlays are of the
+   * same type and serve the same local ISD/ASes. The latter allows, for example, replying through a
+   * channel of a different ScionService of the same AS.
+   *
+   * @throws IllegalArgumentException if the path was created for an incompatible underlay.
+   */
+  private void checkPathUnderlay(Path path) {
+    // TODO Paths without underlay (e.g. created manually, or received by a channel without
+    //  ScionService) are accepted for now. They should be rejected, or be tagged with an underlay
+    //  when they are created.
+    ScionUnderlay pathUnderlay = path.getUnderlay();
+    if (pathUnderlay == null || scionUnderlay == null || pathUnderlay == scionUnderlay) {
+      return;
+    }
+    if (pathUnderlay.getType() != scionUnderlay.getType()
+        || !new HashSet<>(pathUnderlay.getLocalIsdAses())
+            .equals(new HashSet<>(scionUnderlay.getLocalIsdAses()))) {
+      throw new IllegalArgumentException(
+          "The path belongs to a different underlay ("
+              + pathUnderlay
+              + ") than the channel ("
+              + scionUnderlay
+              + ")");
     }
   }
 

@@ -34,10 +34,14 @@ public class ScmpSender implements AutoCloseable {
   private Predicate<Scmp.ErrorMessage> errorHandler = null;
 
   private ScmpSender(
-      ScionService service, Integer port, java.nio.channels.DatagramChannel channel) {
+      ScionService service,
+      ScionUnderlay underlay,
+      Integer port,
+      java.nio.channels.DatagramChannel channel) {
     this.sender =
         ScmpSenderAsync.newBuilder(responseHandler)
             .setService(service)
+            .setUnderlay(underlay)
             .setLocalPort(port)
             .setDatagramChannel(channel)
             .build();
@@ -255,6 +259,7 @@ public class ScmpSender implements AutoCloseable {
 
   public static class Builder {
     private ScionService service;
+    private ScionUnderlay underlay;
     private Integer port = null;
     private java.nio.channels.DatagramChannel channel = null;
 
@@ -273,9 +278,23 @@ public class ScmpSender implements AutoCloseable {
       return this;
     }
 
+    /**
+     * @param underlay The underlay to use, see {@link ScionService#getUnderlays()}. The default is
+     *     the default underlay of the service. The service is that of the underlay; setting a
+     *     different service is an error.
+     * @return This builder.
+     */
+    public Builder setUnderlay(ScionUnderlay underlay) {
+      this.underlay = underlay;
+      return this;
+    }
+
     public ScmpSender build() {
-      ScionService service2 = service == null ? ScionService.defaultService() : service;
-      return new ScmpSender(service2, port, channel);
+      ScionService service2 = service;
+      if (service2 == null) {
+        service2 = underlay != null ? underlay.getService() : ScionService.defaultService();
+      }
+      return new ScmpSender(service2, underlay, port, channel);
     }
   }
 }

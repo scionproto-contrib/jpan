@@ -20,12 +20,10 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.UnknownHostException;
 import java.util.Collections;
-import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.scion.jpan.*;
-import org.scion.jpan.internal.bootstrap.LocalAS;
-import org.scion.jpan.internal.bootstrap.TrcStore;
-import org.scion.jpan.internal.snap.SnapTokenSource;
+import org.scion.jpan.internal.udp.DispatcherPortRange;
+import org.scion.jpan.internal.udp.UdpUnderlayProvider;
 import org.scion.jpan.internal.util.IPHelper;
 import org.scion.jpan.testutil.ExamplePacket;
 
@@ -171,49 +169,12 @@ class PathTest {
             .setRaw(ExamplePacket.PATH_RAW_TINY_110_112)
             .addInterfaces(PathMetadata.PathInterface.create(789, interfaceId))
             .build();
-    LocalAS localAS =
-        new MyLocalAs(
-            Collections.emptyList(),
-            false,
-            0,
-            LocalAS.DispatcherPortRange.createAll(),
-            Collections.emptyList(),
-            Collections.emptyList(),
-            Collections.emptyList(),
-            Collections.emptyList(),
-            null,
-            null);
+    UdpUnderlayProvider udp =
+        new UdpUnderlayProvider(
+            Collections.emptyList(), Collections.emptyList(), DispatcherPortRange.createAll());
     InetAddress dstIP = IPHelper.toInetAddress("191.168.123.123");
     ScionRuntimeException e =
-        assertThrows(
-            ScionRuntimeException.class,
-            () -> PackageVisibilityHelper.createRequestPath(meta, dstIP, 12345, localAS, false));
+        assertThrows(ScionRuntimeException.class, () -> udp.getFirstHop(meta, dstIP, 12345));
     assertTrue(e.getMessage().contains(Integer.toString(interfaceId)));
-  }
-
-  private static class MyLocalAs extends LocalAS {
-    protected MyLocalAs(
-        List<Long> localIsdAs,
-        boolean isCoreAs,
-        int localMtu,
-        DispatcherPortRange portRange,
-        List<ServiceNode> controlServices,
-        List<ServiceNode> discoveryServices,
-        List<BorderRouter> borderRouters,
-        List<String> snapControlAddresses,
-        SnapTokenSource snapTokenSource,
-        TrcStore trcStore) {
-      super(
-          localIsdAs,
-          isCoreAs,
-          localMtu,
-          portRange,
-          controlServices,
-          discoveryServices,
-          borderRouters,
-          snapControlAddresses,
-          snapTokenSource,
-          trcStore);
-    }
   }
 }
