@@ -18,13 +18,8 @@ import com.google.protobuf.ByteString;
 import java.io.IOException;
 import java.net.Inet4Address;
 import java.net.InetSocketAddress;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.List;
 import okhttp3.OkHttpClient;
 import org.scion.jpan.ScionRuntimeException;
-import org.scion.jpan.internal.bootstrap.LocalAS;
-import org.scion.jpan.internal.util.Config;
 import org.scion.jpan.internal.util.HttpEndpoint;
 import org.scion.jpan.internal.util.ProtoHttp;
 import org.scion.jpan.proto.snap.ControlService;
@@ -46,43 +41,12 @@ public final class SnapControlClient {
   // Whether requests may be sent to baseUrl: only over https, or over http to a loopback address.
   private final boolean secureEndpoint;
 
-  /**
-   * @return clients for the explicitly configured SNAP control service, or else for all that the
-   *     endhost API advertised, in order of preference; empty if there are none.
-   */
-  public static List<SnapControlClient> create(LocalAS localAS) {
-    if (Config.hasSnapControlPlaneAddress()) {
-      String explicit = Config.getSnapControlPlaneAddress();
-      LOG.info("Using explicitly defined SNAP control service: {}", explicit);
-      return Collections.singletonList(
-          new SnapControlClient(explicit, localAS.getSnapTokenSource()));
-    }
-    List<SnapControlClient> clients = new ArrayList<>();
-    for (String address : localAS.getSnapControlAddresses()) {
-      clients.add(new SnapControlClient(address, localAS.getSnapTokenSource()));
-    }
-    return clients;
-  }
-
-  /**
-   * Like a list of path services: the first control service that answers is used.
-   *
-   * @param clients the clients, in order of preference
-   * @return the data plane of the first client that returns one, or {@code null} if none does.
-   */
-  public static SnapDataPlane getDataPlane(List<SnapControlClient> clients) {
-    for (SnapControlClient client : clients) {
-      SnapDataPlane dataPlane = client.getDataPlane();
-      if (dataPlane != null) {
-        LOG.info(
-            "SNAP mode enabled: control={} dataplane={} snap_tun_control={}",
-            client.getUrl(),
-            dataPlane.getAddress(),
-            dataPlane.getSnapTunControlAddress());
-        return dataPlane;
-      }
-    }
-    return null;
+  static void logDataPlane(SnapControlClient client, SnapDataPlane dataPlane) {
+    LOG.info(
+        "SNAP data plane resolved: control={} dataplane={} snap_tun_control={}",
+        client.getUrl(),
+        dataPlane.getAddress(),
+        dataPlane.getSnapTunControlAddress());
   }
 
   /**

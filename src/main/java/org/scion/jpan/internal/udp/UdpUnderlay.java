@@ -24,7 +24,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import org.scion.jpan.Path;
 import org.scion.jpan.internal.Underlay;
-import org.scion.jpan.internal.bootstrap.LocalAS;
 import org.scion.jpan.internal.header.PathRawParserLight;
 import org.scion.jpan.internal.header.ScionHeaderParser;
 
@@ -34,17 +33,19 @@ import org.scion.jpan.internal.header.ScionHeaderParser;
  */
 public final class UdpUnderlay implements Underlay {
 
-  private final LocalAS localAS;
+  // null for a channel without ScionService
+  private final UdpUnderlayProvider provider;
   private final DatagramChannel channel;
   // Created lazily.
   private final AtomicReference<NatMapping> natMapping = new AtomicReference<>();
 
   /**
-   * @param localAS the local AS, or {@code null}
+   * @param provider the UDP underlay of the local AS, or {@code null} for a channel without
+   *     ScionService
    * @param channel the channel, or {@code null} for a new one
    */
-  public UdpUnderlay(LocalAS localAS, DatagramChannel channel) throws IOException {
-    this.localAS = localAS;
+  public UdpUnderlay(UdpUnderlayProvider provider, DatagramChannel channel) throws IOException {
+    this.provider = provider;
     this.channel = channel != null ? channel : DatagramChannel.open();
   }
 
@@ -65,7 +66,7 @@ public final class UdpUnderlay implements Underlay {
 
   @Override
   public void onBound() {
-    if (localAS != null) {
+    if (provider != null) {
       getNatMapping();
     }
   }
@@ -82,25 +83,20 @@ public final class UdpUnderlay implements Underlay {
     if (mapping != null) {
       return mapping;
     }
-    if (localAS == null) {
+    if (provider == null) {
       throw new IllegalStateException("This operation requires a ScionService.");
     }
     synchronized (natMapping) {
       if (natMapping.get() == null) {
         List<InetSocketAddress> interfaces =
-            localAS.getBorderRouters().stream()
-                .map(LocalAS.BorderRouter::getInternalAddress)
+            provider.getBorderRouters().stream()
+                .map(UdpUnderlayProvider.BorderRouter::getInternalAddress)
                 .collect(Collectors.toList());
         mapping = NatMapping.createMapping(channel, interfaces);
         natMapping.set(mapping);
       }
     }
     return natMapping.get();
-  }
-
-  @Override
-  public boolean usesPortRange() {
-    return true;
   }
 
   @Override
@@ -120,13 +116,13 @@ public final class UdpUnderlay implements Underlay {
 
   @Override
   public InetSocketAddress firstHopOfResponse(ByteBuffer buffer, InetSocketAddress srcAddress) {
-    if (localAS != null) {
+    if (provider != null) {
       int pathPos = ScionHeaderParser.extractPathHeaderPosition(buffer);
       // If we have a path we need to use it to get the return address.
       // If we don't have a path (local AS) we need to use the underlay IP address.
       if (pathPos > 0) {
         int interfaceId = PathRawParserLight.extractLastInterfaceID(buffer, pathPos);
-        return localAS.getBorderRouterAddress(interfaceId);
+        return provider.getBorderRouterAddress(interfaceId);
       }
     }
     // With path length == 0 or without ScionService we just use the IP source address.
@@ -149,7 +145,7 @@ public final class UdpUnderlay implements Underlay {
   @Override
   public int send(ByteBuffer buffer, Path path) throws IOException {
     InetSocketAddress remoteHost = path.getFirstHopAddress();
-    if (localAS != null && path.getRawPath().length == 0) {
+    if (provider != null && path.getRawPath().length == 0) {
       // For intra-AS traffic we need to send packets directly to the originating underlay address.
       // This is necessary to handle NAT.
       // Unfortunately this does not work if:
@@ -160,7 +156,7 @@ public final class UdpUnderlay implements Underlay {
 
       // For intra-AS traffic we also need to respect the port range and use 30041 when applicable
       // (the remote host may be running a dispatcher).
-      remoteHost = localAS.getPortRange().mapToLocalPort(remoteHost);
+      remoteHost = provider.getPortRange().mapToLocalPort(remoteHost);
     }
     return channel.send(buffer, remoteHost);
   }

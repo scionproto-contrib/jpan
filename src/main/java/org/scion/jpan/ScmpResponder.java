@@ -39,8 +39,12 @@ public class ScmpResponder implements AutoCloseable {
   private static final Logger log = LoggerFactory.getLogger(ScmpResponder.class);
   private final InternalChannel channel;
 
-  private ScmpResponder(ScionService service, int port, DatagramChannel channel, Shim shim) {
-    this.channel = new InternalChannel(service, port, channel, shim);
+  private ScmpResponder(ScionUnderlay underlay, int port, DatagramChannel channel, Shim shim) {
+    try {
+      this.channel = new InternalChannel(underlay, port, channel, shim);
+    } catch (IOException e) {
+      throw new ScionRuntimeException(e);
+    }
   }
 
   public static Builder newBuilder() {
@@ -98,15 +102,16 @@ public class ScmpResponder implements AutoCloseable {
     private final Shim shim;
     private final Set<InetAddress> broadcastAddresses;
 
-    protected InternalChannel(ScionService service, int port, DatagramChannel channel, Shim shim) {
+    /**
+     * @param underlay a UDP underlay, or {@code null} for a channel without ScionService
+     */
+    protected InternalChannel(ScionUnderlay underlay, int port, DatagramChannel channel, Shim shim)
+        throws IOException {
       // We provide the no-op PathSelector. SCMP channels are never connected, so the
       // PathSelector will never be used.
-      // The responder always uses plain UDP, also if the service has a SNAP data plane.
-      super(
-          service,
-          createUdpUnderlay(service, channel),
-          PathSelectorNull.instance(),
-          PathSelectorNull.Factory.instance());
+      // The responder always uses plain UDP (it reads the channel directly), also if the
+      // service's default underlay is SNAP.
+      super(underlay, channel, PathSelectorNull.instance(), PathSelectorNull.Factory.instance());
       this.shim = shim;
       this.port = port;
       try {
@@ -148,7 +153,7 @@ public class ScmpResponder implements AutoCloseable {
                 hdrType = receiveExtensionHeader(buffer, hdrType);
 
                 if (hdrType == HeaderConstants.HdrTypes.SCMP) {
-                  return ScionHeaderParser.extractResponsePath(buffer, srcAddress);
+                  return ScionHeaderParser.extractResponsePath(buffer, srcAddress, getUnderlay());
                 }
               } catch (RuntimeException e) {
                 // Never let a malformed packet stop the responder (and with it the SHIM).
@@ -256,6 +261,7 @@ public class ScmpResponder implements AutoCloseable {
 
   public static class Builder {
     private ScionService service;
+    private ScionUnderlay underlay;
     private boolean serviceIsSet = false;
     private int port = Constants.SCMP_PORT;
     private DatagramChannel channel;
@@ -266,6 +272,12 @@ public class ScmpResponder implements AutoCloseable {
       return this;
     }
 
+    /**
+     * @param service The service to use, or {@code null} for none. The responder uses the UDP
+     *     underlay of the service; {@link #build()} throws {@link IllegalArgumentException} if a
+     *     non-null service has no UDP underlay.
+     * @return This builder.
+     */
     public Builder setService(ScionService service) {
       this.service = service;
       this.serviceIsSet = true;
@@ -277,14 +289,52 @@ public class ScmpResponder implements AutoCloseable {
       return this;
     }
 
+    /**
+     * @param underlay The underlay to use; it must be a UDP underlay, the responder does not
+     *     support SNAP. The default is the UDP underlay of the service, if there is one. The
+     *     service is that of the underlay; setting a different service is an error.
+     * @return This builder.
+     */
+    public Builder setUnderlay(ScionUnderlay underlay) {
+      if (underlay != null && underlay.getType() != ScionUnderlay.Type.UDP) {
+        throw new IllegalArgumentException("The SCMP responder only supports a UDP underlay");
+      }
+      this.underlay = underlay;
+      return this;
+    }
+
     public ScmpResponder build() {
-      ScionService service2 = serviceIsSet ? service : ScionService.defaultService();
+      ScionUnderlay underlay2 = underlay;
+      if (underlay2 != null) {
+        if (serviceIsSet && service != underlay2.getService()) {
+          throw new IllegalArgumentException("The underlay belongs to a different ScionService");
+        }
+      } else {
+        ScionService service2 = serviceIsSet ? service : ScionService.defaultService();
+        if (service2 != null) {
+          underlay2 =
+              service2.getUnderlays().stream()
+                  .filter(u -> u.getType() == ScionUnderlay.Type.UDP)
+                  .findFirst()
+                  .orElse(null);
+          if (underlay2 == null) {
+            if (serviceIsSet) {
+              throw new IllegalArgumentException(
+                  "The SCMP responder requires a UDP underlay, but the service has none");
+            }
+            // Without a UDP underlay, the responder works like a channel without ScionService.
+            log.warn(
+                "The default ScionService has no UDP underlay; the SCMP responder runs without"
+                    + " ScionService.");
+          }
+        }
+      }
       try {
         channel = channel == null ? DatagramChannel.open() : channel;
       } catch (IOException e) {
         throw new ScionRuntimeException(e);
       }
-      return new ScmpResponder(service2, port, channel, shim);
+      return new ScmpResponder(underlay2, port, channel, shim);
     }
 
     public Builder setShim(Shim shim) {

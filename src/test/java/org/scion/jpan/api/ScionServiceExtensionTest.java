@@ -45,16 +45,7 @@ public class ScionServiceExtensionTest {
 
     protected MyLocalAs(List<Long> localIsdAs, boolean isCoreAs) {
       super(
-          localIsdAs,
-          isCoreAs,
-          1024,
-          DispatcherPortRange.createAll(),
-          Collections.emptyList(),
-          Collections.emptyList(),
-          Collections.emptyList(),
-          Collections.emptyList(),
-          null,
-          null);
+          localIsdAs, isCoreAs, 1024, Collections.emptyList(), Collections.emptyList(), null, null);
     }
   }
 

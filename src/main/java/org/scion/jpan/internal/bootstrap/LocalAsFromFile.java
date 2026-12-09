@@ -21,20 +21,22 @@ import com.google.gson.JsonParser;
 import java.util.*;
 import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.ScionUtil;
+import org.scion.jpan.internal.udp.DispatcherPortRange;
+import org.scion.jpan.internal.udp.UdpUnderlayProvider;
 
 /** Parse a topology file into a local topology. */
 public class LocalAsFromFile {
 
   private LocalAsFromFile() {}
 
-  public static LocalAS create(String topologyFile, TrcStore trcStore) {
+  public static BootstrapResult create(String topologyFile, TrcStore trcStore) {
     List<LocalAS.ServiceNode> controlServices = new ArrayList<>();
     List<LocalAS.ServiceNode> discoveryServices = new ArrayList<>();
-    List<LocalAS.BorderRouter> borderRouters = new ArrayList<>();
+    List<UdpUnderlayProvider.BorderRouter> borderRouters = new ArrayList<>();
     long localIsdAs = 0;
     boolean isCoreAs = false;
     int localMtu = 0;
-    LocalAS.DispatcherPortRange portRange = null;
+    DispatcherPortRange portRange = null;
 
     JsonElement jsonTree = JsonParser.parseString(topologyFile);
     if (jsonTree.isJsonObject()) {
@@ -46,7 +48,7 @@ public class LocalAsFromFile {
         JsonObject br = e.getValue().getAsJsonObject();
         String addr = safeGet(br, "internal_addr").getAsString();
         JsonObject ints = safeGet(br, "interfaces").getAsJsonObject();
-        LocalAS.BorderRouter localBr = new LocalAS.BorderRouter(addr);
+        UdpUnderlayProvider.BorderRouter localBr = new UdpUnderlayProvider.BorderRouter(addr);
         for (Map.Entry<String, JsonElement> ifEntry : ints.entrySet()) {
           JsonObject ife = ifEntry.getValue().getAsJsonObject();
           JsonObject underlay = ife.getAsJsonObject("underlay");
@@ -77,7 +79,7 @@ public class LocalAsFromFile {
       }
       JsonElement dispatchedPorts = o.get("dispatched_ports");
       if (dispatchedPorts == null) {
-        portRange = LocalAS.DispatcherPortRange.createEmpty();
+        portRange = DispatcherPortRange.createEmpty();
       } else {
         portRange = parsePortRange(dispatchedPorts.getAsString());
       }
@@ -89,17 +91,12 @@ public class LocalAsFromFile {
       }
     }
 
-    return new LocalAS(
-        Collections.singletonList(localIsdAs),
-        isCoreAs,
-        localMtu,
-        portRange,
-        controlServices,
-        discoveryServices,
-        borderRouters,
-        Collections.emptyList(),
-        null,
-        trcStore);
+    List<Long> isdAses = Collections.singletonList(localIsdAs);
+    LocalAS localAS =
+        new LocalAS(
+            isdAses, isCoreAs, localMtu, controlServices, discoveryServices, null, trcStore);
+    UdpUnderlayProvider udp = new UdpUnderlayProvider(isdAses, borderRouters, portRange);
+    return new BootstrapResult(localAS, udp, Collections.emptyList());
   }
 
   private static JsonElement safeGet(JsonObject o, String name) {
@@ -121,11 +118,11 @@ public class LocalAsFromFile {
     return e.getAsJsonArray();
   }
 
-  private static LocalAS.DispatcherPortRange parsePortRange(String v) {
+  private static DispatcherPortRange parsePortRange(String v) {
     if ("-".equals(v)) {
-      return LocalAS.DispatcherPortRange.createEmpty();
+      return DispatcherPortRange.createEmpty();
     } else if ("all".equalsIgnoreCase(v)) {
-      return LocalAS.DispatcherPortRange.createAll();
+      return DispatcherPortRange.createAll();
     } else {
       String[] sa = v.split("-");
       if (sa.length != 2) {
@@ -136,7 +133,7 @@ public class LocalAsFromFile {
       if (portMin < 1 || portMax < 1 || portMax > 65535 || portMin > portMax) {
         throw new ScionRuntimeException("Illegal port values in topo file dispatched_ports: " + v);
       }
-      return LocalAS.DispatcherPortRange.create(portMin, portMax);
+      return DispatcherPortRange.create(portMin, portMax);
     }
   }
 }

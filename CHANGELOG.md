@@ -198,9 +198,30 @@ TODO Snap
 
 ## [Unreleased]
 
+### Changed
+
+- One underlay per channel: a `ScionService` offers its underlays (`getUnderlays()`, UDP and/or
+  one per SNAP) and a default one (`getDefaultUnderlay()`). A channel uses exactly one of them,
+  selectable with `ScionDatagramChannel.Builder.underlay()` (also for sockets and SCMP senders).
+  Paths know their underlay (`Path.getUnderlay()`), and a channel rejects paths of other
+  underlays. Several advertised SNAP nodes are now supported: nodes with the same ISD-ASes are
+  backups of each other, nodes with different ISD-ASes are separate underlays.
+  A path is accepted by a channel whose underlay has the same type and the same local ISD-ASes
+  (e.g. a channel of another `ScionService` in the same AS), or if the channel has no service.
+- **Breaking (source):** the constructors of `AbstractScionChannel` and `SelectingDatagramChannel`
+  take a `ScionUnderlay` instead of a `ScionService`. `ScionDatagramChannel` has both variants, so
+  `super(null, ...)` in subclasses is ambiguous and needs a cast. The protected
+  `ScionService.getBorderRouterAddress()` was removed.
+- `PathSelectorFactory.createPathSelector(ScionUnderlay)`: the default implementation throws
+  `UnsupportedOperationException` for underlays other than the service's default underlay.
+- `ScmpResponder.Builder.build()` throws `IllegalArgumentException` if the service set with
+  `setService()` has no UDP underlay.
+
 ### Fixed
 
 - Post 0.8.2 release cleanup.
+- With dispatcher port range "ALL", channels now bind to an ephemeral port instead of the lowest
+  free port from 1 upward.
   [#312](https://github.com/scionproto-contrib/jpan/pull/312)
 - Avoid border router check when using SNAP mode, in SNAP we don't have a list of border routers.
   [#313](https://github.com/scionproto-contrib/jpan/pull/313)

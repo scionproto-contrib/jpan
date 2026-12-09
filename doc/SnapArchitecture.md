@@ -73,21 +73,27 @@ sequenceDiagram
 ```
 
 The result of `GetSnapDataPlaneAddress` is a `SnapDataPlane`. It holds the client identity that all
-tunnels of the service share. The identity is registered once, and again after each token renewal.
+tunnels of a SNAP underlay share. The identity is registered once, and again after each token
+renewal.
 
-Failure handling:
-- Mode `snap`: creating the service fails if there is no SNAP data plane, including when the
-  service is bootstrapped by other means than an endhost API.
-- Mode `auto`: if SNAP authentication, discovery or `GetSnapDataPlaneAddress` fails, channels use
-  plain UDP, with the ISD-AS of the UDP border routers.
+Each SNAP underlay (`SnapUnderlayProvider`) groups the advertised SNAP control nodes that serve the
+same ISD-ASes: they are backups of each other and are tried in order. SNAP nodes with different
+ISD-ASes are separate underlays. An explicitly configured SNAP control plane replaces the
+advertised nodes.
+
+The default underlay of the service is selected when the service is created:
+- Mode `snap`: the first SNAP underlay whose data plane can be retrieved. Creating the service
+  fails if there is none, including when the service is bootstrapped by other means than an
+  endhost API.
+- Mode `auto`: like `snap`; if SNAP authentication, discovery or `GetSnapDataPlaneAddress` fails,
+  the UDP underlay, with the ISD-AS of the UDP border routers.
+- The data plane of another SNAP underlay is retrieved when the first channel uses it.
 - A `GetSnapDataPlaneAddress` response without snap-tun control address counts as a failure, like
   in scion-sdk.
 
 ## Limitations
 
-- Only the first SNAP node that the endhost API advertises is used. Its ISD/AS list becomes the
-  local ISD/AS list; further nodes are ignored (see
-  `LocalAsFromPathServiceTest.create_multipleSnapNodes_onlyFirstIsdAsSetIsUsed_knownLimitation()`).
-  Supporting several nodes would need one data plane per node and choosing the tunnel by
-  destination ISD/AS when sending.
-- The data plane is resolved once per `ScionService` and not resolved again.
+- A channel does not choose its SNAP underlay by destination ISD-AS: it uses the one that it was
+  created with.
+- The data plane is resolved once per SNAP underlay and not resolved again; a channel does not
+  switch to a backup SNAP node once the data plane has been resolved.

@@ -52,7 +52,7 @@ class CustomChannelTest {
           PathSelectorNull.Factory.instance());
     }
 
-    static TcpChannel open(DatagramChannel channel) {
+    static TcpChannel open(DatagramChannel channel) throws IOException {
       return new TcpChannel(
           Scion.defaultService(),
           channel,
@@ -64,7 +64,8 @@ class CustomChannelTest {
         ScionService service,
         DatagramChannel channel,
         PathSelector selector,
-        PathSelectorFactory factory) {
+        PathSelectorFactory factory)
+        throws IOException {
       super(service, channel, selector, factory);
     }
 

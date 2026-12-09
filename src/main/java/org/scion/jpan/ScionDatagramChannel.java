@@ -45,9 +45,11 @@ public class ScionDatagramChannel extends AbstractScionChannel<ScionDatagramChan
       new SimpleCache<>(100, true);
 
   /**
+   * Creates a channel that uses the default underlay of the service.
+   *
    * @param service the service, or {@code null}
-   * @param channel the channel to use, or {@code null} for a new one. If the service has a SNAP
-   *     data plane, the channel carries the SNAP tunnel.
+   * @param channel the channel to use, or {@code null} for a new one. If the service's default
+   *     underlay is SNAP, the channel carries the SNAP tunnel.
    * @param connectSelector the path selector for {@link #connect(SocketAddress)}
    * @param factory the path selector factory for {@link #send(ByteBuffer, SocketAddress)}
    */
@@ -57,7 +59,24 @@ public class ScionDatagramChannel extends AbstractScionChannel<ScionDatagramChan
       PathSelector connectSelector,
       PathSelectorFactory factory)
       throws IOException {
-    super(service, channel, connectSelector, factory);
+    this(defaultUnderlay(service), channel, connectSelector, factory);
+  }
+
+  /**
+   * @param underlay the underlay to use; its service is the service of the channel. {@code null}
+   *     for a channel without ScionService, which uses plain UDP.
+   * @param channel the channel to use, or {@code null} for a new one. If the underlay is SNAP, the
+   *     channel carries the SNAP tunnel.
+   * @param connectSelector the path selector for {@link #connect(SocketAddress)}
+   * @param factory the path selector factory for {@link #send(ByteBuffer, SocketAddress)}
+   */
+  protected ScionDatagramChannel(
+      ScionUnderlay underlay,
+      java.nio.channels.DatagramChannel channel,
+      PathSelector connectSelector,
+      PathSelectorFactory factory)
+      throws IOException {
+    super(underlay, channel, connectSelector, factory);
   }
 
   /**
@@ -312,6 +331,7 @@ public class ScionDatagramChannel extends AbstractScionChannel<ScionDatagramChan
   public static class Builder {
     protected ScionService service;
     protected boolean nullService = false;
+    protected ScionUnderlay underlay;
     protected PathSelector selector;
     protected PathSelectorFactory factory;
     protected DatagramChannel channel;
@@ -361,21 +381,56 @@ public class ScionDatagramChannel extends AbstractScionChannel<ScionDatagramChan
       return this;
     }
 
+    /**
+     * @param underlay The underlay that the channel uses for its whole lifetime, see {@link
+     *     ScionService#getUnderlays()}. The default is the default underlay of the service. The
+     *     service of the channel is that of the underlay; setting a different service is an error.
+     * @return This builder.
+     */
+    public Builder underlay(ScionUnderlay underlay) {
+      this.underlay = underlay;
+      return this;
+    }
+
+    /**
+     * Returns the effective underlay: the configured underlay, or else the default underlay of the
+     * configured service (or of the default service). The builder itself is not modified, so it can
+     * be reused.
+     *
+     * @return the effective underlay, or {@code null} if the service was explicitly set to {@code
+     *     null}.
+     * @throws IllegalArgumentException if the underlay belongs to a different service
+     */
+    protected ScionUnderlay resolveUnderlay() {
+      if (underlay != null) {
+        if (nullService || (service != null && service != underlay.getService())) {
+          throw new IllegalArgumentException("The underlay belongs to a different ScionService");
+        }
+        return underlay;
+      }
+      if (nullService) {
+        return null;
+      }
+      ScionService effectiveService = service != null ? service : ScionService.defaultService();
+      return effectiveService.getDefaultUnderlay();
+    }
+
     public ScionDatagramChannel open() throws IOException {
-      // Use defaultService() unless it was set explicitly to null.
-      if (!nullService && service == null) {
-        service = ScionService.defaultService();
+      ScionUnderlay effectiveUnderlay = resolveUnderlay();
+      boolean hasService = effectiveUnderlay != null;
+
+      PathSelector effectiveSelector = selector;
+      if (effectiveSelector == null && hasService) {
+        effectiveSelector = PathSelectorWithRefresh.create(effectiveUnderlay, PathPolicy.DEFAULT);
       }
 
-      if (selector == null && service != null) {
-        selector = PathSelectorWithRefresh.create(service, PathPolicy.DEFAULT);
+      PathSelectorFactory effectiveFactory = factory;
+      if (effectiveFactory == null && hasService) {
+        effectiveFactory = PathSelectorWithRefresh.Factory.create(PathPolicy.DEFAULT);
       }
 
-      if (factory == null && service != null) {
-        factory = PathSelectorWithRefresh.Factory.create(PathPolicy.DEFAULT);
-      }
-
-      return new ScionDatagramChannel(service, channel, selector, factory);
+      return new ScionDatagramChannel(
+          effectiveUnderlay, channel, effectiveSelector, effectiveFactory);
     }
   }
 }

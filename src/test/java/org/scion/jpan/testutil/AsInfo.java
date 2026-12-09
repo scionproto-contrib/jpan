@@ -229,7 +229,7 @@ public class AsInfo {
     }
   }
 
-  public static class DispatcherPortRange extends LocalAS.DispatcherPortRange {
+  public static class DispatcherPortRange extends org.scion.jpan.internal.udp.DispatcherPortRange {
 
     private DispatcherPortRange(int min, int max) {
       super(min, max);

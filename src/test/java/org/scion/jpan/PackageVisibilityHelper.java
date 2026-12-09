@@ -14,6 +14,7 @@
 
 package org.scion.jpan;
 
+import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.UnknownHostException;
@@ -21,7 +22,6 @@ import java.nio.ByteBuffer;
 import java.nio.channels.DatagramChannel;
 import java.time.Instant;
 import java.util.List;
-import org.scion.jpan.internal.bootstrap.LocalAS;
 import org.scion.jpan.internal.header.HeaderConstants;
 import org.scion.jpan.internal.header.ScionHeaderParser;
 import org.scion.jpan.internal.paths.ControlServiceGrpc;
@@ -57,7 +57,13 @@ public class PackageVisibilityHelper {
    * resolved their own, distinct SNAP dataplane rather than accidentally sharing one.
    */
   public static InetSocketAddress getSnapDataPlaneAddress(ScionService ss) {
-    org.scion.jpan.internal.snap.SnapDataPlane dp = ss.getSnapDataPlane();
+    ScionUnderlay underlay = ss.getDefaultUnderlay();
+    if (underlay.getType() != ScionUnderlay.Type.SNAP) {
+      return null;
+    }
+    org.scion.jpan.internal.snap.SnapDataPlane dp =
+        ((org.scion.jpan.internal.snap.SnapUnderlayProvider) underlay.getProvider())
+            .getDataPlaneIfResolved();
     return dp == null ? null : dp.getAddress();
   }
 
@@ -204,8 +210,9 @@ public class PackageVisibilityHelper {
   }
 
   public static RequestPath createRequestPath(
-      PathMetadata metadata, InetAddress dstIP, int dstPort, LocalAS localAS, boolean isSnap) {
-    return RequestPath.create(metadata, dstIP, dstPort, localAS, isSnap);
+      PathMetadata metadata, InetAddress dstIP, int dstPort, ScionUnderlay underlay) {
+    InetSocketAddress firstHop = underlay.getProvider().getFirstHop(metadata, dstIP, dstPort);
+    return RequestPath.create(metadata, dstIP, dstPort, firstHop, underlay);
   }
 
   public static RequestPath createRequestPath(PathMetadata path, InetSocketAddress dst) {
@@ -226,7 +233,14 @@ public class PackageVisibilityHelper {
 
   public static String getFirstHop(ScionService ss, PathMetadata path) {
     int id = (int) path.getInterfaces().get(0).getId();
-    return IPHelper.toString(ss.getLocalAS().getBorderRouterAddress(id));
+    for (ScionUnderlay underlay : ss.getUnderlays()) {
+      if (underlay.getType() == ScionUnderlay.Type.UDP) {
+        return IPHelper.toString(
+            ((org.scion.jpan.internal.udp.UdpUnderlayProvider) underlay.getProvider())
+                .getBorderRouterAddress(id));
+      }
+    }
+    throw new IllegalStateException("No UDP underlay");
   }
 
   public abstract static class AbstractChannel extends AbstractScionChannel<AbstractChannel> {
@@ -234,8 +248,9 @@ public class PackageVisibilityHelper {
         ScionService service,
         DatagramChannel channel,
         PathSelector selector,
-        PathSelectorFactory factory) {
-      super(service, channel, selector, factory);
+        PathSelectorFactory factory)
+        throws IOException {
+      super(defaultUnderlay(service), channel, selector, factory);
     }
   }
 }

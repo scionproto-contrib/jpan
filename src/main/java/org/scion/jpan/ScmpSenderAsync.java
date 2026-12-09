@@ -60,11 +60,15 @@ public class ScmpSenderAsync implements AutoCloseable {
   }
 
   private ScmpSenderAsync(
-      ScionService service,
+      ScionUnderlay underlay,
       Integer port,
       ResponseHandler handler,
       java.nio.channels.DatagramChannel channel) {
-    this.channel = new InternalChannel(service, port, channel);
+    try {
+      this.channel = new InternalChannel(underlay, port, channel);
+    } catch (IOException e) {
+      throw new ScionRuntimeException(e);
+    }
     this.handler = handler;
     this.receiver = startHandler();
   }
@@ -206,10 +210,11 @@ public class ScmpSenderAsync implements AutoCloseable {
     private final Selector selector;
 
     protected InternalChannel(
-        ScionService service, Integer port, java.nio.channels.DatagramChannel channel) {
+        ScionUnderlay underlay, Integer port, java.nio.channels.DatagramChannel channel)
+        throws IOException {
       // We provide the no-op PathSelector. SCMP channels are never connected, so the
       // PathSelector will never be used.
-      super(service, channel, PathSelectorNull.instance(), PathSelectorNull.Factory.instance());
+      super(underlay, channel, PathSelectorNull.instance(), PathSelectorNull.Factory.instance());
 
       try {
         // selector
@@ -346,7 +351,8 @@ public class ScmpSenderAsync implements AutoCloseable {
               buffer.remaining(),
               srcAddress,
               hdrType);
-          ResponsePath receivePath = ScionHeaderParser.extractResponsePath(buffer, srcAddress);
+          ResponsePath receivePath =
+              ScionHeaderParser.extractResponsePath(buffer, srcAddress, getUnderlay());
           // From here on we use linear reading using the buffer's position() mechanism
           buffer.position(ScionHeaderParser.extractHeaderLength(buffer));
           // Check for extension headers.
@@ -468,6 +474,7 @@ public class ScmpSenderAsync implements AutoCloseable {
 
   public static class Builder {
     private ScionService service;
+    private ScionUnderlay underlay;
     private Integer port = null;
     private final ResponseHandler handler;
     private java.nio.channels.DatagramChannel channel = null;
@@ -491,9 +498,27 @@ public class ScmpSenderAsync implements AutoCloseable {
       return this;
     }
 
+    /**
+     * @param underlay The underlay to use, see {@link ScionService#getUnderlays()}. The default is
+     *     the default underlay of the service. The service is that of the underlay; setting a
+     *     different service is an error.
+     * @return This builder.
+     */
+    public Builder setUnderlay(ScionUnderlay underlay) {
+      this.underlay = underlay;
+      return this;
+    }
+
     public ScmpSenderAsync build() {
+      if (underlay != null) {
+        if (service != null && service != underlay.getService()) {
+          throw new IllegalArgumentException("The underlay belongs to a different ScionService");
+        }
+        service = underlay.getService();
+      }
       service = service == null ? ScionService.defaultService() : service;
-      return new ScmpSenderAsync(service, port, handler, channel);
+      ScionUnderlay u = underlay == null ? service.getDefaultUnderlay() : underlay;
+      return new ScmpSenderAsync(u, port, handler, channel);
     }
   }
 }

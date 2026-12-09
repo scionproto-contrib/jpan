@@ -20,6 +20,8 @@ import io.grpc.StatusRuntimeException;
 import java.util.*;
 import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.internal.paths.DaemonServiceGrpc;
+import org.scion.jpan.internal.udp.DispatcherPortRange;
+import org.scion.jpan.internal.udp.UdpUnderlayProvider;
 import org.scion.jpan.proto.daemon.Daemon;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -31,40 +33,36 @@ public class LocalAsFromDaemon {
 
   private LocalAsFromDaemon() {}
 
-  public static LocalAS create(DaemonServiceGrpc daemonService, TrcStore trcStore) {
+  public static BootstrapResult create(DaemonServiceGrpc daemonService, TrcStore trcStore) {
     Daemon.ASResponse as = readASInfo(daemonService);
-    return new LocalAS(
-        Collections.singletonList(as.getIsdAs()),
-        as.getCore(),
-        as.getMtu(),
-        readLocalPortRange(daemonService),
-        null,
-        null,
-        readBorderRouterAddresses(daemonService),
-        Collections.emptyList(),
-        null,
-        trcStore);
+    List<Long> isdAses = Collections.singletonList(as.getIsdAs());
+    LocalAS localAS = new LocalAS(isdAses, as.getCore(), as.getMtu(), null, null, null, trcStore);
+    UdpUnderlayProvider udp =
+        new UdpUnderlayProvider(
+            isdAses, readBorderRouterAddresses(daemonService), readLocalPortRange(daemonService));
+    return new BootstrapResult(localAS, udp, Collections.emptyList());
   }
 
-  private static LocalAS.DispatcherPortRange readLocalPortRange(DaemonServiceGrpc daemonService) {
+  private static DispatcherPortRange readLocalPortRange(DaemonServiceGrpc daemonService) {
     Daemon.PortRangeResponse response;
     try {
       response = daemonService.portRange(Empty.getDefaultInstance());
-      return LocalAS.DispatcherPortRange.create(
+      return DispatcherPortRange.create(
           response.getDispatchedPortStart(), response.getDispatchedPortEnd());
     } catch (StatusRuntimeException e) {
       LOG.warn("ERROR getting dispatched_ports range from daemon: {}", e.getMessage());
       // Daemon doesn't support port range.
-      return LocalAS.DispatcherPortRange.createEmpty();
+      return DispatcherPortRange.createEmpty();
     }
   }
 
-  private static List<LocalAS.BorderRouter> readBorderRouterAddresses(
+  private static List<UdpUnderlayProvider.BorderRouter> readBorderRouterAddresses(
       DaemonServiceGrpc daemonService) {
-    Map<String, LocalAS.BorderRouter> routers = new HashMap<>();
+    Map<String, UdpUnderlayProvider.BorderRouter> routers = new HashMap<>();
     for (Map.Entry<Long, Daemon.Interface> e : readInterfaces(daemonService).entrySet()) {
       String addr = e.getValue().getAddress().getAddress();
-      LocalAS.BorderRouter br = routers.computeIfAbsent(addr, LocalAS.BorderRouter::new);
+      UdpUnderlayProvider.BorderRouter br =
+          routers.computeIfAbsent(addr, UdpUnderlayProvider.BorderRouter::new);
       int id = (int) (long) e.getKey();
       br.addInterface(id);
     }

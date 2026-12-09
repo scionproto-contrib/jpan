@@ -65,11 +65,6 @@ public interface Underlay {
   void onBound() throws IOException;
 
   /**
-   * @return whether the channel should be bound to a port of the local AS's dispatcher port range.
-   */
-  boolean usesPortRange();
-
-  /**
    * @return the local IP address to report for a channel that is bound to the wildcard address, or
    *     {@code null} to keep the wildcard address.
    */

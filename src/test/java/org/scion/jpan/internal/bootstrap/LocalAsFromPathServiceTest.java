@@ -18,19 +18,24 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.scion.jpan.Constants;
 import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.ScionUtil;
+import org.scion.jpan.internal.snap.SnapUnderlayProvider;
 import org.scion.jpan.proto.endhost.Underlays;
 import org.scion.jpan.testutil.SimpleHttpServer;
 
 /**
- * Covers the local-AS derivation branches in {@link LocalAsFromPathService#create}: preferring a
- * SNAP entry's ISD-AS over the native UDP underlay's when SNAP is preferred, falling back to the
- * UDP underlay when no usable SNAP entry is advertised, and failing loudly when neither is usable.
+ * Covers the underlay derivation in {@link LocalAsFromPathService#create}: one UDP underlay with
+ * the ISD-AS of the native routers, one SNAP underlay per distinct ISD-AS set of the advertised
+ * SNAP entries (entries with the same ISD-ASes are backups of each other), and failing loudly when
+ * neither is usable.
  */
 class LocalAsFromPathServiceTest {
 
@@ -48,9 +53,9 @@ class LocalAsFromPathServiceTest {
   }
 
   @Test
-  void create_snapPreferred_usableSnapEntry_prefersSnapIsdAs() throws IOException {
-    // Both a UDP router AND a usable SNAP entry are present; SNAP must win because it is
-    // preferred, even though a native AS is also available.
+  void create_snapPreferred_udpAndSnap_eachUnderlayHasItsOwnIsdAs() throws IOException {
+    // Both a UDP router AND a usable SNAP entry are present: both underlays are available, each
+    // with its own ISD-AS.
     Underlays.ListUnderlaysResponse response =
         Underlays.ListUnderlaysResponse.newBuilder()
             .setUdp(udpUnderlayWithOneRouter())
@@ -59,15 +64,18 @@ class LocalAsFromPathServiceTest {
     mock = MockEndhostApi.start(response);
     System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap");
 
-    LocalAS localAS = LocalAsFromPathService.create(mock.getUrl(), null, TrcStore.createEmpty());
+    BootstrapResult result = create(mock.getUrl());
 
-    assertEquals(Collections.singletonList(SNAP_ISD_AS), localAS.getIsdAses());
+    assertEquals(Collections.singletonList(UDP_ISD_AS), result.getUdp().getLocalIsdAses());
+    assertEquals(1, result.getSnaps().size());
+    SnapUnderlayProvider snap = result.getSnaps().get(0);
+    assertEquals(Collections.singletonList(SNAP_ISD_AS), snap.getLocalIsdAses());
+    assertEquals(Collections.singletonList("https://snap.example.com:5001"), snap.getAddresses());
+    assertEquals(Arrays.asList(UDP_ISD_AS, SNAP_ISD_AS), result.getLocalAS().getIsdAses());
   }
 
   @Test
-  void create_autoMode_withoutSnap_usesUdpIsdAs() throws IOException {
-    // "auto" mode: if the SNAP data plane turns out to be unavailable, the channels use UDP, so
-    // the ISD-AS of the SNAP entry would be wrong.
+  void create_autoMode_udpAndSnap() throws IOException {
     Underlays.ListUnderlaysResponse response =
         Underlays.ListUnderlaysResponse.newBuilder()
             .setUdp(udpUnderlayWithOneRouter())
@@ -76,19 +84,19 @@ class LocalAsFromPathServiceTest {
     mock = MockEndhostApi.start(response);
     System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "auto");
 
-    LocalAS localAS = LocalAsFromPathService.create(mock.getUrl(), null, TrcStore.createEmpty());
+    BootstrapResult result = create(mock.getUrl());
 
-    assertEquals(Collections.singletonList(SNAP_ISD_AS), localAS.getIsdAses());
-    LocalAS udpAS = localAS.withoutSnap();
-    assertEquals(Collections.singletonList(UDP_ISD_AS), udpAS.getIsdAses());
-    assertTrue(udpAS.getSnapControlAddresses().isEmpty());
+    assertEquals(Collections.singletonList(UDP_ISD_AS), result.getUdp().getLocalIsdAses());
+    assertEquals(1, result.getSnaps().size());
+    assertEquals(
+        Collections.singletonList(SNAP_ISD_AS), result.getSnaps().get(0).getLocalIsdAses());
   }
 
   @Test
-  void create_snapPreferred_noUsableSnapEntry_fallsBackToUdpIsdAs() throws IOException {
+  void create_snapPreferred_noUsableSnapEntry_onlyUdp() throws IOException {
     // Matches the real-world observation: the "snap" field is present but its list is empty (no
-    // usable SNAP entry). With native UDP routers present, JPAN falls back to them rather than
-    // failing outright.
+    // usable SNAP entry). With native UDP routers present, bootstrapping does not fail (the
+    // service fails later, because SNAP is required).
     Underlays.ListUnderlaysResponse response =
         Underlays.ListUnderlaysResponse.newBuilder()
             .setUdp(udpUnderlayWithOneRouter())
@@ -97,9 +105,10 @@ class LocalAsFromPathServiceTest {
     mock = MockEndhostApi.start(response);
     System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap");
 
-    LocalAS localAS = LocalAsFromPathService.create(mock.getUrl(), null, TrcStore.createEmpty());
+    BootstrapResult result = create(mock.getUrl());
 
-    assertEquals(Collections.singletonList(UDP_ISD_AS), localAS.getIsdAses());
+    assertEquals(Collections.singletonList(UDP_ISD_AS), result.getUdp().getLocalIsdAses());
+    assertTrue(result.getSnaps().isEmpty());
   }
 
   @Test
@@ -116,9 +125,9 @@ class LocalAsFromPathServiceTest {
   }
 
   @Test
-  void create_snapNotPreferred_ignoresSnapEntry_usesUdpIsdAs() throws IOException {
+  void create_snapNotPreferred_ignoresSnapEntry() throws IOException {
     // SNAP mode is not enabled: even though a usable SNAP entry is advertised, it must be
-    // ignored and the native UDP AS used.
+    // ignored.
     Underlays.ListUnderlaysResponse response =
         Underlays.ListUnderlaysResponse.newBuilder()
             .setUdp(udpUnderlayWithOneRouter())
@@ -127,48 +136,92 @@ class LocalAsFromPathServiceTest {
     mock = MockEndhostApi.start(response);
     // PROPERTY_UNDERLAY_MODE intentionally left unset (default is "udp").
 
-    LocalAS localAS = LocalAsFromPathService.create(mock.getUrl(), null, TrcStore.createEmpty());
+    BootstrapResult result = create(mock.getUrl());
 
-    assertEquals(Collections.singletonList(UDP_ISD_AS), localAS.getIsdAses());
+    assertEquals(Collections.singletonList(UDP_ISD_AS), result.getUdp().getLocalIsdAses());
+    assertTrue(result.getSnaps().isEmpty());
+    assertEquals(Collections.singletonList(UDP_ISD_AS), result.getLocalAS().getIsdAses());
   }
 
   @Test
-  void create_multipleSnapNodes_onlyFirstIsdAsSetIsUsed_knownLimitation() throws IOException {
-    // Known limitation: when the endhost API advertises more than one usable SNAP node -- e.g.
-    // because this host can reach two tenant ASes through two different SNAP nodes -- JPAN only
-    // looks at the first one (LocalAsFromPathService uses u.getSnap().getSnaps(0) exclusively).
-    // The second node's ISD/AS set is silently dropped from localAS.getIsdAses(), even though both
-    // nodes are preserved in localAS.getSnapControlAddresses(). A real fix needs ScionService to
-    // resolve and hold a dataplane connection per SnapControlNode, keyed by reachable ISD/AS, not
-    // just one.
+  void create_multipleSnapNodes_differentIsdAses_oneUnderlayEach() throws IOException {
+    // The host can reach two tenant ASes through two different SNAP nodes: each becomes its own
+    // underlay with its own ISD-AS.
     long secondSnapIsdAs = ScionUtil.parseIA("64-3:0:0");
     Underlays.ListUnderlaysResponse response =
         Underlays.ListUnderlaysResponse.newBuilder()
             .setSnap(
                 Underlays.SnapUnderlay.newBuilder()
-                    .addSnaps(
-                        Underlays.Snap.newBuilder()
-                            .setAddress("https://snap-a.example.com:5001")
-                            .addIsdAses(SNAP_ISD_AS)
-                            .build())
-                    .addSnaps(
-                        Underlays.Snap.newBuilder()
-                            .setAddress("https://snap-b.example.com:5001")
-                            .addIsdAses(secondSnapIsdAs)
-                            .build())
+                    .addSnaps(snapNode("https://snap-a.example.com:5001", SNAP_ISD_AS))
+                    .addSnaps(snapNode("https://snap-b.example.com:5001", secondSnapIsdAs))
                     .build())
             .build();
     mock = MockEndhostApi.start(response);
     System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap");
 
-    LocalAS localAS = LocalAsFromPathService.create(mock.getUrl(), null, TrcStore.createEmpty());
+    BootstrapResult result = create(mock.getUrl());
 
-    // Both SNAP nodes are preserved as raw data...
-    assertEquals(2, localAS.getSnapControlAddresses().size());
-    // ...but only the first one's ISD/AS actually becomes reachable. The second SNAP node's AS is
-    // silently unreachable through this LocalAS/ScionService instance.
-    assertEquals(Collections.singletonList(SNAP_ISD_AS), localAS.getIsdAses());
-    assertFalse(localAS.getIsdAses().contains(secondSnapIsdAs));
+    assertNull(result.getUdp());
+    assertEquals(2, result.getSnaps().size());
+    SnapUnderlayProvider snapA = result.getSnaps().get(0);
+    SnapUnderlayProvider snapB = result.getSnaps().get(1);
+    assertEquals(Collections.singletonList(SNAP_ISD_AS), snapA.getLocalIsdAses());
+    assertEquals(
+        Collections.singletonList("https://snap-a.example.com:5001"), snapA.getAddresses());
+    assertEquals(Collections.singletonList(secondSnapIsdAs), snapB.getLocalIsdAses());
+    assertEquals(
+        Collections.singletonList("https://snap-b.example.com:5001"), snapB.getAddresses());
+    assertEquals(Arrays.asList(SNAP_ISD_AS, secondSnapIsdAs), result.getLocalAS().getIsdAses());
+  }
+
+  @Test
+  void create_multipleSnapNodes_sameIsdAses_areBackupsInOneUnderlay() throws IOException {
+    long otherIsdAs = ScionUtil.parseIA("64-3:0:0");
+    Underlays.ListUnderlaysResponse response =
+        Underlays.ListUnderlaysResponse.newBuilder()
+            .setSnap(
+                Underlays.SnapUnderlay.newBuilder()
+                    .addSnaps(snapNode("https://snap-a.example.com:5001", SNAP_ISD_AS))
+                    .addSnaps(snapNode("https://snap-c.example.com:5001", otherIsdAs))
+                    // Same ISD-ASes as snap-a: a backup of snap-a.
+                    .addSnaps(snapNode("https://snap-b.example.com:5001", SNAP_ISD_AS))
+                    .build())
+            .build();
+    mock = MockEndhostApi.start(response);
+    System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap");
+
+    BootstrapResult result = create(mock.getUrl());
+
+    assertEquals(2, result.getSnaps().size());
+    SnapUnderlayProvider snapAB = result.getSnaps().get(0);
+    assertEquals(Collections.singletonList(SNAP_ISD_AS), snapAB.getLocalIsdAses());
+    assertEquals(
+        Arrays.asList("https://snap-a.example.com:5001", "https://snap-b.example.com:5001"),
+        snapAB.getAddresses());
+    SnapUnderlayProvider snapC = result.getSnaps().get(1);
+    assertEquals(Collections.singletonList(otherIsdAs), snapC.getLocalIsdAses());
+  }
+
+  @Test
+  void create_snapNodeWithoutIsdAs_usesUdpIsdAs() throws IOException {
+    Underlays.ListUnderlaysResponse response =
+        Underlays.ListUnderlaysResponse.newBuilder()
+            .setUdp(udpUnderlayWithOneRouter())
+            .setSnap(
+                Underlays.SnapUnderlay.newBuilder()
+                    .addSnaps(
+                        Underlays.Snap.newBuilder()
+                            .setAddress("https://snap.example.com:5001")
+                            .build())
+                    .build())
+            .build();
+    mock = MockEndhostApi.start(response);
+    System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "auto");
+
+    BootstrapResult result = create(mock.getUrl());
+
+    assertEquals(1, result.getSnaps().size());
+    assertEquals(Collections.singletonList(UDP_ISD_AS), result.getSnaps().get(0).getLocalIsdAses());
   }
 
   @Test
@@ -183,54 +236,64 @@ class LocalAsFromPathServiceTest {
     // real mock server.
     String candidates = "http://127.0.0.1:1;" + mock.getUrl();
 
-    LocalAS localAS = LocalAsFromPathService.create(candidates, null, TrcStore.createEmpty());
+    BootstrapResult result = create(candidates);
 
-    assertEquals(Collections.singletonList(UDP_ISD_AS), localAS.getIsdAses());
+    assertEquals(Collections.singletonList(UDP_ISD_AS), result.getUdp().getLocalIsdAses());
   }
 
   @Test
-  void getSnapControlAddresses_secureEndhostApi_usesAdvertisedAddresses() {
+  void getSnapEntries_secureEndhostApi_usesAdvertisedAddresses() {
     Underlays.ListUnderlaysResponse response =
         Underlays.ListUnderlaysResponse.newBuilder().setSnap(snapUnderlayWithOneNode()).build();
     for (String url : new String[] {"https://endhost.example.com", "http://127.0.0.1:8080"}) {
       assertEquals(
           Collections.singletonList("https://snap.example.com:5001"),
-          LocalAsFromPathService.getSnapControlAddresses(response, url),
+          addresses(LocalAsFromPathService.getSnapEntries(response, url)),
           url);
     }
   }
 
   @Test
-  void getSnapControlAddresses_insecureEndhostApi_ignoresAdvertisedAddresses() {
+  void getSnapEntries_insecureEndhostApi_ignoresAdvertisedAddresses() {
     // An on-path attacker could replace them: they would receive the SNAP token.
     Underlays.ListUnderlaysResponse response =
         Underlays.ListUnderlaysResponse.newBuilder().setSnap(snapUnderlayWithOneNode()).build();
     for (String url : new String[] {"http://192.0.2.1:8080", "http://endhost.example.com"}) {
-      assertTrue(LocalAsFromPathService.getSnapControlAddresses(response, url).isEmpty(), url);
+      assertTrue(addresses(LocalAsFromPathService.getSnapEntries(response, url)).isEmpty(), url);
     }
   }
 
   @Test
-  void getSnapControlAddresses_insecureEndhostApi_snapRequired_explainsWhy() {
+  void getSnapEntries_insecureEndhostApi_snapRequired_explainsWhy() {
     Underlays.ListUnderlaysResponse response =
         Underlays.ListUnderlaysResponse.newBuilder().setSnap(snapUnderlayWithOneNode()).build();
     System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap");
     ScionRuntimeException e =
         assertThrows(
             ScionRuntimeException.class,
-            () -> LocalAsFromPathService.getSnapControlAddresses(response, "http://192.0.2.1:80"));
+            () -> LocalAsFromPathService.getSnapEntries(response, "http://192.0.2.1:80"));
     assertTrue(e.getMessage().contains("https"), e.getMessage());
     assertTrue(e.getMessage().contains(Constants.ENV_SNAP_CONTROL_PLANE), e.getMessage());
 
     // With an explicit SNAP control service, the advertised ones are just ignored.
     System.setProperty(Constants.PROPERTY_SNAP_CONTROL_PLANE, "https://snap.example.com");
     try {
-      assertTrue(
-          LocalAsFromPathService.getSnapControlAddresses(response, "http://192.0.2.1:80")
-              .isEmpty());
+      assertTrue(LocalAsFromPathService.getSnapEntries(response, "http://192.0.2.1:80").isEmpty());
     } finally {
       System.clearProperty(Constants.PROPERTY_SNAP_CONTROL_PLANE);
     }
+  }
+
+  private static BootstrapResult create(String url) {
+    return LocalAsFromPathService.create(url, null, TrcStore.createEmpty());
+  }
+
+  private static List<String> addresses(List<Underlays.Snap> snaps) {
+    return snaps.stream().map(Underlays.Snap::getAddress).collect(Collectors.toList());
+  }
+
+  private static Underlays.Snap snapNode(String address, long isdAs) {
+    return Underlays.Snap.newBuilder().setAddress(address).addIsdAses(isdAs).build();
   }
 
   private static Underlays.UdpUnderlay udpUnderlayWithOneRouter() {

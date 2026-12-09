@@ -807,6 +807,7 @@ public class ScionDatagramSocket extends java.net.DatagramSocket {
     private SocketAddress bindAddress;
     private ScionService service;
     private boolean nullService = false;
+    private ScionUnderlay underlay;
     private PathSelector selector;
     private PathSelectorFactory factory;
     private DatagramChannel channel;
@@ -873,9 +874,21 @@ public class ScionDatagramSocket extends java.net.DatagramSocket {
       return this;
     }
 
+    /**
+     * @param underlay The underlay that the socket uses for its whole lifetime, see {@link
+     *     ScionService#getUnderlays()}. The default is the default underlay of the service. The
+     *     service of the socket is that of the underlay; setting a different service is an error.
+     * @return This builder.
+     */
+    public Builder underlay(ScionUnderlay underlay) {
+      this.underlay = underlay;
+      return this;
+    }
+
     public ScionDatagramSocket open() throws SocketException {
       SelectingDatagramChannel.Builder builder = SelectingDatagramChannel.newBuilder();
       builder.channel(channel);
+      builder.underlay(underlay);
       builder.pathSelectorForConnect(selector);
       builder.pathSelectorsForSend(factory);
       if (nullService || service != null) {

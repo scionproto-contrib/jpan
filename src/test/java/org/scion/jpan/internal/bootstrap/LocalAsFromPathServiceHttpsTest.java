@@ -97,7 +97,8 @@ class LocalAsFromPathServiceHttpsTest {
     System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap");
     String endpoint = "https://" + server.getHostName() + ":" + server.getPort();
 
-    LocalAS localAS = LocalAsFromPathService.create(endpoint, null, TrcStore.createEmpty());
+    LocalAS localAS =
+        LocalAsFromPathService.create(endpoint, null, TrcStore.createEmpty()).getLocalAS();
 
     assertEquals(Collections.singletonList(testIsdAs), localAS.getIsdAses());
 

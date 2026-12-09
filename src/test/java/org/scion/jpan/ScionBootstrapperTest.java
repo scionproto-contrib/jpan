@@ -16,8 +16,10 @@ package org.scion.jpan;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.util.Collections;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
+import org.scion.jpan.internal.bootstrap.BootstrapResult;
 import org.scion.jpan.internal.bootstrap.LocalAS;
 import org.scion.jpan.internal.bootstrap.ScionBootstrapper;
 
@@ -31,9 +33,14 @@ class ScionBootstrapperTest {
 
   @Test
   void testTiny110() {
-    LocalAS topo = ScionBootstrapper.fromTopoFile("topologies/tiny4/ASff00_0_110/topology.json");
+    BootstrapResult result =
+        ScionBootstrapper.fromTopoFile("topologies/tiny4/ASff00_0_110/topology.json");
+    LocalAS topo = result.getLocalAS();
 
-    assertEquals(ScionUtil.parseIA("1-ff00:0:110"), topo.getIsdAs());
+    long isdAs = ScionUtil.parseIA("1-ff00:0:110");
+    assertEquals(Collections.singletonList(isdAs), topo.getIsdAses());
+    assertEquals(Collections.singletonList(isdAs), result.getUdp().getLocalIsdAses());
+    assertTrue(result.getSnaps().isEmpty());
     assertEquals("127.0.0.11:31000", topo.getControlServerAddress());
     assertTrue(topo.isCoreAs());
   }
