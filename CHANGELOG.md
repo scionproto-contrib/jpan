@@ -198,6 +198,11 @@ TODO Snap
 
 ## [Unreleased]
 
+### Changed
+
+- Update to new standardized Endhost API protobufs.
+  [#355](https://github.com/scionproto-contrib/jpan/pull/355)
+
 ### Fixed
 
 - Post 0.8.2 release cleanup.

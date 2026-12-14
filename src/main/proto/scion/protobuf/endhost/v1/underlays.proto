@@ -4,10 +4,9 @@ option java_package = "org.scion.jpan.proto.endhost";
 
 package scion.endhost.v1;
 
-/// Service for underlay discovery.
 service UnderlayService {
-  /// ListUnderlays discovers available transport underlays for endhosts.
-  rpc ListUnderlays(ListUnderlaysRequest) returns (ListUnderlaysResponse);
+  // ListUnderlays returns the UDP and SNAP underlays.
+  rpc ListUnderlays(ListUnderlaysRequest) returns (ListUnderlaysResponse) {}
 }
 
 // ListUnderlaysRequest is used to discover available transport underlays.
@@ -31,8 +30,22 @@ message ListUnderlaysResponse {
 
 // The UDP/IP underlay consisting of the available SCION routers.
 message UdpUnderlay {
-  // The list of available SCION routers.
+  // The local ASes routers.
   repeated Router routers = 1;
+
+  // The local ASes that this UDP/IP underlay serves. The list contains an AS
+  // also if no router of the AS is available.
+  repeated LocalAs local_ases = 2;
+}
+
+// LocalAs represents a local SCION AS of the UDP/IP underlay.
+message LocalAs {
+  // The ISD-AS identifier.
+  uint64 isd_as = 1;
+
+  // The maximum size in bytes of a SCION packet (SCION headers and payload)
+  // inside the AS.
+  uint32 mtu = 2;
 }
 
 // Router represents a SCION routers internal interface and the associated SCION interface IDs.
@@ -45,15 +58,28 @@ message Router {
 
   // The list of external SCION interface IDs on that router.
   repeated uint32 interfaces = 3;
+
+  // PortRange is an inclusive range of ports. A range with start > end is empty.
+  message PortRange {
+    // The lowest port in the range.
+    uint32 start = 1;
+    // The highest port in the range.
+    uint32 end = 2;
+  }
+
+  // The direct ports of the router. For a UDP/SCION packet with a destination port in
+  // this range, the router uses the destination port as the UDP underlay port. For all
+  // other ports, the router uses the well-known port 30041. If not set, all ports are
+  // direct.
+  PortRange direct_ports = 4;
 }
 
-// The SNAP underlay consisting of the available SNAPs.
+// The SNAP underlay consisting of possibly multiple SNAPs.
 message SnapUnderlay {
-  // The list of available SNAPs.
+  // The SNAPs of the SnapUnderlay.
   repeated Snap snaps = 1;
 }
 
-// SNAP represents a SNAP control plane API.
 message Snap {
   // The address (host:port) of the SNAP control plane API. This can be the same
   // as the SCION endhost API endpoint.
