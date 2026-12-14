@@ -202,6 +202,8 @@ TODO Snap
 
 - Update to new standardized Endhost API protobufs.
   [#355](https://github.com/scionproto-contrib/jpan/pull/355)
+- Support multi-underlay configs from Endhost API.
+  [#356](https://github.com/scionproto-contrib/jpan/pull/356)
 
 ### Fixed
 

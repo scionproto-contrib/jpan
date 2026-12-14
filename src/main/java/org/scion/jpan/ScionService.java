@@ -58,7 +58,7 @@ public class ScionService {
   private static final Object LOCK = new Object();
   private static ScionService defaultService = null;
 
-  private final LocalAS localAS;
+  private final List<LocalAS> localAS;
   private final ControlServiceGrpc controlService;
   private final PathServiceRpc pathService;
   private final DaemonServiceGrpc daemonService;
@@ -105,7 +105,7 @@ public class ScionService {
           daemonService.close();
           throw new ScionRuntimeException("Could not connect to daemon at: " + addressOrHost, e);
         }
-        return builder.localAs(localAS).daemonService(daemonService).build();
+        return builder.addLocalAs(localAS).daemonService(daemonService).build();
       case BOOTSTRAP_PATH_SERVICE:
         LOG.info("Bootstrapping with path service: {}", addressOrHost);
         SnapTokenSource tokenSource = builder.snapTokenSource;
@@ -113,36 +113,40 @@ public class ScionService {
           String token = getExplicitSnapToken(builder);
           tokenSource = isEmpty(token) ? null : SnapTokenSource.ofStatic(token);
         }
-        LocalAS snapOrUdpAS = ScionBootstrapper.fromPathService(addressOrHost, tokenSource);
-        SnapDataPlane snapDataPlane = initializeSnapDataPlaneIfEnabled(snapOrUdpAS);
-        // In "auto" mode without SNAP data plane, the ISD-AS of the SNAP entry would be wrong.
+        List<LocalAS> localASList = ScionBootstrapper.fromPathService(addressOrHost, tokenSource);
         PathServiceRpc pathService;
-        try {
-          localAS = checkStartShim(snapDataPlane == null ? snapOrUdpAS.withoutSnap() : snapOrUdpAS);
-          pathService = PathServiceRpc.create(localAS);
-        } catch (RuntimeException e) {
-          if (snapDataPlane != null) {
-            snapDataPlane.close();
+        for (LocalAS snapOrUdpAS : localASList) {
+          SnapDataPlane snapDataPlane = null;
+          try {
+            pathService = PathServiceRpc.create(snapOrUdpAS);
+            if (!snapOrUdpAS.isSnap()) {
+              checkStartShim(snapOrUdpAS);
+            }
+            snapDataPlane = initializeSnapDataPlaneIfEnabled(snapOrUdpAS);
+            return builder
+                    .addLocalAs(snapOrUdpAS)
+                    .pathService(pathService)
+                    .snapDataPlane(snapDataPlane)
+                    .build();
+          } catch (RuntimeException e) {
+            if (snapDataPlane != null) {
+              snapDataPlane.close();
+            }
+            throw e;
           }
-          throw e;
         }
-        return builder
-            .localAs(localAS)
-            .pathService(pathService)
-            .snapDataPlane(snapDataPlane)
-            .build();
       case BOOTSTRAP_VIA_DNS:
         LOG.info("Bootstrapping control service via DNS: {}", addressOrHost);
         localAS = checkStartShim(ScionBootstrapper.fromDns(addressOrHost));
-        return builder.localAs(localAS).controlService(ControlServiceGrpc.create(localAS)).build();
+        return builder.addLocalAs(localAS).controlService(ControlServiceGrpc.create(localAS)).build();
       case BOOTSTRAP_SERVER_IP:
         LOG.info("Bootstrapping control service with IP address: {}", addressOrHost);
         localAS = checkStartShim(ScionBootstrapper.fromBootstrapServerIP(addressOrHost));
-        return builder.localAs(localAS).controlService(ControlServiceGrpc.create(localAS)).build();
+        return builder.addLocalAs(localAS).controlService(ControlServiceGrpc.create(localAS)).build();
       case BOOTSTRAP_TOPO_FILE:
         LOG.info("Bootstrapping control service from file: {}", addressOrHost);
         localAS = checkStartShim(ScionBootstrapper.fromTopoFile(addressOrHost));
-        return builder.localAs(localAS).controlService(ControlServiceGrpc.create(localAS)).build();
+        return builder.addLocalAs(localAS).controlService(ControlServiceGrpc.create(localAS)).build();
       default:
         throw new UnsupportedOperationException();
     }
@@ -166,10 +170,11 @@ public class ScionService {
   }
 
   private static SnapDataPlane initializeSnapDataPlaneIfEnabled(LocalAS localAS) {
-    if (!Config.isUnderlaySnapAllowed()) {
+    if (!Config.isUnderlaySnapAllowed() || !localAS.isSnap()) {
       return null;
     }
     boolean isSnapRequired = Config.getUnderlayMode() == Config.UnderlayMode.SNAP;
+    // This just creates configuration classes. ANd a factory method for creating data planes.
     List<SnapControlClient> controlClients = SnapControlClient.create(localAS);
     if (controlClients.isEmpty()) {
       if (isSnapRequired) {
@@ -458,7 +463,7 @@ public class ScionService {
     }
     if (localAS != null) {
       // Stops the renewal of a token obtained with an API key.
-      localAS.getSnapTokenSource().close();
+      localAS.forEach(x -> x.getSnapTokenSource().close());
     }
   }
 
@@ -551,7 +556,7 @@ public class ScionService {
    * @return All paths returned by the path service. Returns an empty list if no paths are found.
    */
   public List<Path> getPaths(long dstIsdAs, InetAddress dstAddress, int dstPort) {
-    return getPaths(ScionAddress.create(dstIsdAs, dstAddress), dstPort);
+    return getPaths(ScionAddress.create(dstIsdAs, dstAddress), dstPort, getDefaultUnderlay());
   }
 
   /**
@@ -563,7 +568,7 @@ public class ScionService {
    * @throws ScionException if the DNS/TXT lookup did not return a (valid) SCION address.
    */
   public List<Path> lookupPaths(String hostName, int port) throws ScionException {
-    return getPaths(AddressLookupService.lookupAddress(hostName), port);
+    return getPaths(AddressLookupService.lookupAddress(hostName), port, getDefaultUnderlay());
   }
 
   /**
@@ -574,7 +579,7 @@ public class ScionService {
    * @throws ScionException if the DNS/TXT lookup did not return a (valid) SCION address.
    */
   public List<Path> lookupPaths(InetSocketAddress dstAddr) throws ScionException {
-    return getPaths(AddressLookupService.lookupAddress(dstAddr.getHostString()), dstAddr.getPort());
+    return getPaths(AddressLookupService.lookupAddress(dstAddr.getHostString()), dstAddr.getPort(), getDefaultUnderlay());
   }
 
   /**
@@ -583,8 +588,8 @@ public class ScionService {
    * @param dstAddress Destination SCION address
    * @return All paths returned by the path service.
    */
-  private List<Path> getPaths(ScionAddress dstAddress, int dstPort) {
-    List<PathMetadata> paths = getPathList(dstAddress.getIsdAs());
+  private List<Path> getPaths(ScionAddress dstAddress, int dstPort, LocalAS localAS) {
+    List<PathMetadata> paths = getPathList(dstAddress.getIsdAs(), localAS);
     List<Path> scionPaths = new ArrayList<>(paths.size());
     boolean isSnap = snapDataPlane != null;
     for (PathMetadata meta : paths) {
@@ -594,20 +599,24 @@ public class ScionService {
     return scionPaths;
   }
 
+  public LocalAS getDefaultUnderlay() {
+    return localAS.get(0);
+  }
+
   /**
    * @return local ISD/AS. If multiple are available, it will return a random one.
    * @deprecated To be removed in 0.8.0.
    */
   @Deprecated
   public long getLocalIsdAs() {
-    return localAS.getIsdAs();
+    return getDefaultUnderlay().getIsdAs();
   }
 
   /**
    * @return all local ISD/ASes
    */
   public List<Long> getLocalIsdAsList() {
-    return localAS.getIsdAses();
+    return getDefaultUnderlay().getIsdAses();
   }
 
   /**
@@ -619,23 +628,23 @@ public class ScionService {
     return AddressLookupService.getIsdAs(hostName);
   }
 
-  private List<PathMetadata> getPathList(long dstIsdAs) {
+  private List<PathMetadata> getPathList(long dstIsdAs, LocalAS localAS) {
     List<PathMetadata> list;
     if (pathService != null) {
       // query path service (new endhost API)
       list = new ArrayList<>();
       for (Long srcIsdAs : getLocalIsdAsList()) {
-        list.addAll(getPathList(srcIsdAs, dstIsdAs));
+        list.addAll(getPathList(srcIsdAs, dstIsdAs, localAS));
       }
     } else {
       // query daemon or control service
       // TODO implement multi-ISD capability
-      list = getPathList(getLocalIsdAs(), dstIsdAs);
+      list = getPathList(getLocalIsdAs(), dstIsdAs, localAS);
     }
     return list;
   }
 
-  List<PathMetadata> getPathList(long srcIsdAs, long dstIsdAs) {
+  List<PathMetadata> getPathList(long srcIsdAs, long dstIsdAs, LocalAS localAS) {
     List<PathMetadata> list;
     if (pathService != null) {
       list = PathBuilder.getPathsPS(pathService, localAS, srcIsdAs, dstIsdAs);
@@ -653,11 +662,11 @@ public class ScionService {
   }
 
   LocalAS.DispatcherPortRange getLocalPortRange() {
-    return localAS.getPortRange();
+    return getDefaultUnderlay().getPortRange();
   }
 
   protected InetSocketAddress getBorderRouterAddress(int interfaceID) {
-    return localAS.getBorderRouterAddress(interfaceID);
+    return getDefaultUnderlay().getBorderRouterAddress(interfaceID);
   }
 
   protected SnapDataPlane getSnapDataPlane() {
@@ -673,11 +682,11 @@ public class ScionService {
   }
 
   protected LocalAS getLocalAS() {
-    return localAS;
+    return getDefaultUnderlay();
   }
 
   public static class Builder<T extends ScionService> {
-    protected LocalAS localAS;
+    protected List<LocalAS> localAS = new ArrayList<>();
     protected ControlServiceGrpc controlService;
     protected PathServiceRpc pathService;
     protected DaemonServiceGrpc daemonService;
@@ -695,8 +704,8 @@ public class ScionService {
       return (T) new ScionService(this);
     }
 
-    public Builder<T> localAs(LocalAS localAS) {
-      this.localAS = localAS;
+    public Builder<T> addLocalAs(LocalAS localAS) {
+      this.localAS.add(localAS);
       return this;
     }
 

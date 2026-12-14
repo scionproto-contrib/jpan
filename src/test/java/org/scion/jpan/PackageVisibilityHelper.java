@@ -70,7 +70,7 @@ public class PackageVisibilityHelper {
   }
 
   public static List<PathMetadata> getPaths(ScionService ss, long srcIsdAs, long dstIsdAs) {
-    return ss.getPathList(srcIsdAs, dstIsdAs);
+    return ss.getPathList(srcIsdAs, dstIsdAs, ss.getDefaultUnderlay());
   }
 
   public static HeaderConstants.HdrTypes getNextHdr(ByteBuffer packet) {

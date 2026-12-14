@@ -23,25 +23,28 @@ import org.scion.jpan.internal.util.IPHelper;
 /** Information about local AS. */
 public class LocalAS {
 
+  private final Type type;
   private final List<ServiceNode> controlServices;
   private final List<ServiceNode> discoveryServices;
   private final List<BorderRouter> borderRouters;
   private final List<String> snapControlAddresses;
   private final Map<Integer, BorderRouter> interfaceIDs;
   private final List<Long> localIsdAs;
-  // The ISD-AS of the UDP border routers, if localIsdAs was taken from a SNAP entry; see
-  // withoutSnap().
-  private final List<Long> udpIsdAs;
   private final boolean isCoreAs;
   private final int localMtu;
   private final DispatcherPortRange portRange;
   private final SnapTokenSource snapTokenSource;
   private final TrcStore trcStore;
 
-  /**
-   * @param snapTokenSource source of the SNAP auth token; {@code null} if there is none.
-   */
+  public enum Type {
+    E_API_UDP,
+    SNAP,
+    LEGACY_UDP,
+    DAEMON
+  }
+
   protected LocalAS(
+      Type type,
       List<Long> localIsdAs,
       boolean isCoreAs,
       int localMtu,
@@ -52,38 +55,8 @@ public class LocalAS {
       List<String> snapControlAddresses,
       SnapTokenSource snapTokenSource,
       TrcStore trcStore) {
-    this(
-        localIsdAs,
-        isCoreAs,
-        localMtu,
-        portRange,
-        controlServices,
-        discoveryServices,
-        borderRouters,
-        snapControlAddresses,
-        snapTokenSource,
-        trcStore,
-        localIsdAs);
-  }
-
-  /**
-   * @param udpIsdAs the ISD-AS of the UDP border routers, if it differs from {@code localIsdAs}
-   *     (taken from a SNAP entry)
-   */
-  protected LocalAS(
-      List<Long> localIsdAs,
-      boolean isCoreAs,
-      int localMtu,
-      DispatcherPortRange portRange,
-      List<ServiceNode> controlServices,
-      List<ServiceNode> discoveryServices,
-      List<BorderRouter> borderRouters,
-      List<String> snapControlAddresses,
-      SnapTokenSource snapTokenSource,
-      TrcStore trcStore,
-      List<Long> udpIsdAs) {
+    this.type = type;
     this.localIsdAs = Collections.unmodifiableList(localIsdAs);
-    this.udpIsdAs = udpIsdAs;
     this.isCoreAs = isCoreAs;
     this.localMtu = localMtu;
     this.portRange = portRange;
@@ -97,27 +70,28 @@ public class LocalAS {
     this.trcStore = trcStore;
   }
 
-  /**
-   * @return this AS for the UDP underlay, used if the SNAP data plane is not available: with the
-   *     ISD-AS of the UDP border routers (the SNAP AS may differ) and without SNAP control nodes.
-   */
-  public LocalAS withoutSnap() {
-    if (udpIsdAs.isEmpty() || (udpIsdAs.equals(localIsdAs) && snapControlAddresses.isEmpty())) {
-      return this;
-    }
-    return new LocalAS(
-        udpIsdAs,
-        isCoreAs,
-        localMtu,
-        portRange,
-        controlServices,
-        discoveryServices,
-        borderRouters,
-        Collections.emptyList(),
-        snapTokenSource,
-        trcStore,
-        udpIsdAs);
-  }
+  // TODO remove
+//  /**
+//   * @return this AS for the UDP underlay, used if the SNAP data plane is not available: with the
+//   *     ISD-AS of the UDP border routers (the SNAP AS may differ) and without SNAP control nodes.
+//   */
+//  public LocalAS withoutSnap() {
+//    if (udpIsdAs.isEmpty() || (udpIsdAs.equals(localIsdAs) && snapControlAddresses.isEmpty())) {
+//      return this;
+//    }
+//    return new LocalAS(
+//        udpIsdAs,
+//        isCoreAs,
+//        localMtu,
+//        portRange,
+//        controlServices,
+//        discoveryServices,
+//        borderRouters,
+//        Collections.emptyList(),
+//        snapTokenSource,
+//        trcStore,
+//        udpIsdAs);
+//  }
 
   private static Map<Integer, LocalAS.BorderRouter> initInterfaceIDs(
       List<LocalAS.BorderRouter> borderRouters) {
@@ -186,6 +160,10 @@ public class LocalAS {
 
   public SnapTokenSource getSnapTokenSource() {
     return snapTokenSource;
+  }
+
+  public boolean isSnap() {
+    return type == Type.SNAP;
   }
 
   @Override

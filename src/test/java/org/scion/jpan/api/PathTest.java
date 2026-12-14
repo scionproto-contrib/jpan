@@ -204,6 +204,7 @@ class PathTest {
         SnapTokenSource snapTokenSource,
         TrcStore trcStore) {
       super(
+              Type.E_API_UDP,
           localIsdAs,
           isCoreAs,
           localMtu,
