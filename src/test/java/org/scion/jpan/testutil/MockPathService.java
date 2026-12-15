@@ -45,6 +45,8 @@ public class MockPathService {
   private final AtomicReference<SimpleHttpServer.Response.Status> errorToReport =
       new AtomicReference<>();
   private final List<AsInfo> asInfos;
+  private final AtomicReference<Underlays.ListUnderlaysResponse> underlaysOverride =
+      new AtomicReference<>();
 
   private MockPathService(List<AsInfo> asInfos) {
     this.asInfos = asInfos;
@@ -118,6 +120,14 @@ public class MockPathService {
 
   public void reportError(SimpleHttpServer.Response.Status errorToReport) {
     this.errorToReport.set(errorToReport);
+  }
+
+  /**
+   * @param response the response to return from ListUnderlays instead of the UDP underlay built
+   *     from the topology; {@code null} to go back to that.
+   */
+  public void setUnderlaysResponse(Underlays.ListUnderlaysResponse response) {
+    underlaysOverride.set(response);
   }
 
   private class PathServiceImpl extends SimpleHttpServer {
@@ -230,6 +240,15 @@ public class MockPathService {
       }
 
       logger.info("Underlay request: ... ISD/AS = {}", ScionUtil.toStringIA(request.getIsdAs()));
+
+      Underlays.ListUnderlaysResponse override = underlaysOverride.get();
+      if (override != null) {
+        return newFixedLengthResponse(
+            Response.Status.OK,
+            MIME,
+            new ByteArrayInputStream(override.toByteArray()),
+            override.toByteArray().length);
+      }
 
       Underlays.ListUnderlaysResponse.Builder b = Underlays.ListUnderlaysResponse.newBuilder();
       Underlays.UdpUnderlay.Builder udp = Underlays.UdpUnderlay.newBuilder();

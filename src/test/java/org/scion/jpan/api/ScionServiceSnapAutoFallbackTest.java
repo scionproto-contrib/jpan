@@ -15,6 +15,7 @@
 package org.scion.jpan.api;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -29,6 +30,9 @@ import org.scion.jpan.Scion;
 import org.scion.jpan.ScionDatagramChannel;
 import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.ScionService;
+import org.scion.jpan.ScionUtil;
+import org.scion.jpan.internal.bootstrap.LocalAS;
+import org.scion.jpan.proto.endhost.Underlays;
 import org.scion.jpan.testutil.MockNetwork2;
 import org.scion.jpan.testutil.MockPathService;
 import org.scion.jpan.testutil.MockSnapApiTokenService;
@@ -87,11 +91,44 @@ class ScionServiceSnapAutoFallbackTest {
 
       ScionService service = Scion.defaultService();
       assertNull(PackageVisibilityHelper.getSnapDataPlaneAddress(service));
+      // The SNAP entry was skipped: the service uses the UDP underlay with its border routers.
+      LocalAS underlay = service.getDefaultUnderlay();
+      assertFalse(underlay.isSnap());
+      assertFalse(underlay.getBorderRouters().isEmpty());
 
       try (ScionDatagramChannel channel =
           ScionDatagramChannel.newBuilder().service(service).open()) {
         assertNull(channel.getOverrideSourceAddress());
       }
+    }
+  }
+
+  @Test
+  void autoMode_onlySnapAdvertised_snapUnreachable_throws() throws Exception {
+    // The endhost API advertises only SNAP, and its data plane is unreachable. There is no UDP
+    // underlay to fall back to, so service creation fails instead of returning a service that
+    // cannot send anything.
+    try (MockNetwork2 nw = MockNetwork2.startPS(MockNetwork2.Topology.TINY4B, "ASff00_0_112")) {
+      int deadPort;
+      try (ServerSocket socket = new ServerSocket(0)) {
+        deadPort = socket.getLocalPort();
+      }
+      Underlays.ListUnderlaysResponse snapOnly =
+          Underlays.ListUnderlaysResponse.newBuilder()
+              .setSnap(
+                  Underlays.SnapUnderlay.newBuilder()
+                      .addSnaps(
+                          Underlays.Snap.newBuilder()
+                              .setAddress("http://127.0.0.1:" + deadPort)
+                              .addIsdAses(ScionUtil.parseIA("1-ff00:0:112"))))
+              .build();
+      for (MockPathService ps : nw.getPathServices()) {
+        ps.setUnderlaysResponse(snapOnly);
+      }
+      System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "auto");
+
+      Exception e = assertThrows(ScionRuntimeException.class, Scion::defaultService);
+      assertTrue(e.getMessage().contains("no SNAP data plane available"), e.getMessage());
     }
   }
 

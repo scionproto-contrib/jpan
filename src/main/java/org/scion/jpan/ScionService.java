@@ -114,20 +114,26 @@ public class ScionService {
           tokenSource = isEmpty(token) ? null : SnapTokenSource.ofStatic(token);
         }
         List<LocalAS> localASList = ScionBootstrapper.fromPathService(addressOrHost, tokenSource);
-        PathServiceRpc pathService;
+        // The entries are in order of preference. If SNAP is required, a SNAP entry without data
+        // plane throws. Otherwise ("auto") such an entry is skipped and the next one is tried.
         for (LocalAS snapOrUdpAS : localASList) {
-          SnapDataPlane snapDataPlane = null;
+          SnapDataPlane snapDataPlane = initializeSnapDataPlaneIfEnabled(snapOrUdpAS);
+          if (snapOrUdpAS.isSnap() && snapDataPlane == null) {
+            LOG.info(
+                "SNAP data plane unavailable for {}, trying next underlay",
+                snapOrUdpAS.getIsdAses());
+            continue;
+          }
           try {
-            pathService = PathServiceRpc.create(snapOrUdpAS);
+            PathServiceRpc pathService = PathServiceRpc.create(snapOrUdpAS);
             if (!snapOrUdpAS.isSnap()) {
               checkStartShim(snapOrUdpAS);
             }
-            snapDataPlane = initializeSnapDataPlaneIfEnabled(snapOrUdpAS);
             return builder
-                    .addLocalAs(snapOrUdpAS)
-                    .pathService(pathService)
-                    .snapDataPlane(snapDataPlane)
-                    .build();
+                .addLocalAs(snapOrUdpAS)
+                .pathService(pathService)
+                .snapDataPlane(snapDataPlane)
+                .build();
           } catch (RuntimeException e) {
             if (snapDataPlane != null) {
               snapDataPlane.close();
@@ -135,6 +141,9 @@ public class ScionService {
             throw e;
           }
         }
+        throw new ScionRuntimeException(
+            "No usable underlay: no SNAP data plane available and no UDP underlay advertised by "
+                + addressOrHost);
       case BOOTSTRAP_VIA_DNS:
         LOG.info("Bootstrapping control service via DNS: {}", addressOrHost);
         localAS = checkStartShim(ScionBootstrapper.fromDns(addressOrHost));
