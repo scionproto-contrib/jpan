@@ -86,7 +86,8 @@ public class ScionService {
   static <T extends ScionService> T create(String addressOrHost, Mode mode, Builder<T> builder) {
     final LocalAS localAS;
     if (mode != Mode.BOOTSTRAP_PATH_SERVICE
-        && Config.getUnderlayMode() == Config.UnderlayMode.SNAP) {
+        && Config.isUnderlaySnapAllowed()
+        && !Config.isUnderlayUdpAllowed()) {
       // Only the path service (endhost API) advertises a SNAP data plane. Fail here rather than
       // on every channel creation.
       throw new ScionRuntimeException(
@@ -114,8 +115,9 @@ public class ScionService {
           tokenSource = isEmpty(token) ? null : SnapTokenSource.ofStatic(token);
         }
         List<LocalAS> localASList = ScionBootstrapper.fromPathService(addressOrHost, tokenSource);
+        // TODO check comment
         // The entries are in order of preference. If SNAP is required, a SNAP entry without data
-        // plane throws. Otherwise ("auto") such an entry is skipped and the next one is tried.
+        // plane throws.
         for (LocalAS snapOrUdpAS : localASList) {
           SnapDataPlane snapDataPlane = initializeSnapDataPlaneIfEnabled(snapOrUdpAS);
           if (snapOrUdpAS.isSnap() && snapDataPlane == null) {
@@ -147,15 +149,24 @@ public class ScionService {
       case BOOTSTRAP_VIA_DNS:
         LOG.info("Bootstrapping control service via DNS: {}", addressOrHost);
         localAS = checkStartShim(ScionBootstrapper.fromDns(addressOrHost));
-        return builder.addLocalAs(localAS).controlService(ControlServiceGrpc.create(localAS)).build();
+        return builder
+            .addLocalAs(localAS)
+            .controlService(ControlServiceGrpc.create(localAS))
+            .build();
       case BOOTSTRAP_SERVER_IP:
         LOG.info("Bootstrapping control service with IP address: {}", addressOrHost);
         localAS = checkStartShim(ScionBootstrapper.fromBootstrapServerIP(addressOrHost));
-        return builder.addLocalAs(localAS).controlService(ControlServiceGrpc.create(localAS)).build();
+        return builder
+            .addLocalAs(localAS)
+            .controlService(ControlServiceGrpc.create(localAS))
+            .build();
       case BOOTSTRAP_TOPO_FILE:
         LOG.info("Bootstrapping control service from file: {}", addressOrHost);
         localAS = checkStartShim(ScionBootstrapper.fromTopoFile(addressOrHost));
-        return builder.addLocalAs(localAS).controlService(ControlServiceGrpc.create(localAS)).build();
+        return builder
+            .addLocalAs(localAS)
+            .controlService(ControlServiceGrpc.create(localAS))
+            .build();
       default:
         throw new UnsupportedOperationException();
     }
@@ -182,7 +193,7 @@ public class ScionService {
     if (!Config.isUnderlaySnapAllowed() || !localAS.isSnap()) {
       return null;
     }
-    boolean isSnapRequired = Config.getUnderlayMode() == Config.UnderlayMode.SNAP;
+    boolean isSnapRequired = !Config.isUnderlayUdpAllowed();
     // This just creates configuration classes. ANd a factory method for creating data planes.
     List<SnapControlClient> controlClients = SnapControlClient.create(localAS);
     if (controlClients.isEmpty()) {
@@ -251,26 +262,34 @@ public class ScionService {
       return create(fileName, Mode.BOOTSTRAP_TOPO_FILE, builder);
     }
 
-    // Try SNAP discovery service
-    if (Config.isUnderlaySnapAllowed()) {
-      validateSnapAuthConfig();
-      try {
-        T service = serviceFromSnapAuth(builder);
-        if (service != null) {
-          return service;
-        }
-      } catch (RuntimeException e) {
-        if (Config.getUnderlayMode() != Config.UnderlayMode.AUTO) {
-          throw e;
-        }
-        // "auto": SNAP if available, otherwise UDP.
-        LOG.warn("SNAP bootstrap failed, trying other bootstrap methods: {}", e.toString());
+    for (Config.UnderlayMode mode : Config.getUnderlayMode()) {
+      switch (mode) {
+        case SNAP:
+          validateSnapAuthConfig();
+          try {
+            T service = serviceFromSnapAuth(builder);
+            if (service == null && Config.isUnderlaySnapOnly()) {
+              throw new ScionRuntimeException(
+                  "SNAP required per mode setting but SNAP not available.");
+            }
+            if (service != null) {
+              return service;
+            }
+          } catch (RuntimeException e) {
+            if (!Config.isUnderlayUdpAllowed()) {
+              throw e;
+            }
+            // SNAP if available, otherwise UDP.
+            LOG.warn("SNAP bootstrap failed, trying other bootstrap methods: {}", e.toString());
+          }
+          break;
+        case UDP:
+          String pathService = Config.getPathService();
+          if (pathService != null) {
+            return create(pathService, Mode.BOOTSTRAP_PATH_SERVICE, builder);
+          }
+          break;
       }
-    }
-
-    String pathService = Config.getPathService();
-    if (pathService != null) {
-      return create(pathService, Mode.BOOTSTRAP_PATH_SERVICE, builder);
     }
 
     String server = ScionUtil.getPropertyOrEnv(PROPERTY_BOOTSTRAP_HOST, ENV_BOOTSTRAP_HOST);
@@ -316,7 +335,7 @@ public class ScionService {
     throw new ScionRuntimeException("Could not connect to daemon, DNS or bootstrap resource.");
   }
 
-  /** Configuration errors are reported in every underlay mode, also in "auto". */
+  /** Configuration errors are reported in every underlay mode. */
   private static void validateSnapAuthConfig() {
     String authKey = Config.getSnapAuthKey();
     String authService = Config.getSnapAuthenticationService();
@@ -387,7 +406,7 @@ public class ScionService {
       builder.snapTokenSource = tokenSource;
       return create(pathServices, Mode.BOOTSTRAP_PATH_SERVICE, builder);
     } catch (RuntimeException e) {
-      // In "auto" mode, the other bootstrap methods must not use the closed token source.
+      // The other bootstrap methods must not use the closed token source.
       builder.snapTokenSource = null;
       tokenSource.close();
       throw e;
@@ -588,7 +607,10 @@ public class ScionService {
    * @throws ScionException if the DNS/TXT lookup did not return a (valid) SCION address.
    */
   public List<Path> lookupPaths(InetSocketAddress dstAddr) throws ScionException {
-    return getPaths(AddressLookupService.lookupAddress(dstAddr.getHostString()), dstAddr.getPort(), getDefaultUnderlay());
+    return getPaths(
+        AddressLookupService.lookupAddress(dstAddr.getHostString()),
+        dstAddr.getPort(),
+        getDefaultUnderlay());
   }
 
   /**

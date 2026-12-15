@@ -18,15 +18,24 @@ import static org.scion.jpan.Constants.*;
 
 import org.scion.jpan.Constants;
 import org.scion.jpan.ScionUtil;
+import org.scion.jpan.internal.snap.SnapControlClient;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 
 public class Config {
+
+  private static final Logger LOG = LoggerFactory.getLogger(Config.class.getName());
 
   private Config() {}
 
   public enum UnderlayMode {
     UDP,
-    SNAP,
-    AUTO
+    SNAP
   }
 
   public static int getControlPlaneTimeoutMs() {
@@ -42,31 +51,71 @@ public class Config {
     return ScionUtil.getPropertyOrEnv(PROPERTY_BOOTSTRAP_PATH_SERVICE, ENV_BOOTSTRAP_PATH_SERVICE);
   }
 
-  public static UnderlayMode getUnderlayMode() {
+  public static List<UnderlayMode> getUnderlayMode() {
     String m =
         ScionUtil.getPropertyOrEnv(PROPERTY_UNDERLAY_MODE, ENV_UNDERLAY_MODE, DEFAULT_UNDERLAY_MODE)
             .toLowerCase();
-    switch (m) {
-      case "udp":
-        return UnderlayMode.UDP;
-      case "snap":
-        return UnderlayMode.SNAP;
-      case "auto":
-        return UnderlayMode.AUTO;
-      default:
-        throw new UnsupportedOperationException(
-            "Unknown underlay mode for " + PROPERTY_UNDERLAY_MODE + ": \"" + m + "\"");
+    String[] entries = m.split(";");
+    List<UnderlayMode> result = new ArrayList<>();
+    Set<UnderlayMode> set = new HashSet<>();
+    for (String entry : entries) {
+      String e = entry.trim();
+      switch (e) {
+        case "udp":
+          checkedAdd(UnderlayMode.UDP, m, result, set);
+          break;
+        case "snap":
+          checkedAdd(UnderlayMode.SNAP, m, result, set);
+          break;
+        default:
+          throw new UnsupportedOperationException(
+              "Unknown underlay mode for " + PROPERTY_UNDERLAY_MODE + ": \"" + m + "\"");
+      }
+    }
+    return result;
+  }
+
+  private static void checkedAdd(
+      UnderlayMode mode,
+      String message,
+      List<UnderlayMode> result,
+      Set<UnderlayMode> set) {
+    if (set.add(mode)) {
+      result.add(mode);
+    } else {
+      LOG.warn("Duplicate entry in underlay mode config: {}", message);
     }
   }
 
+  private static String getUnderlayString() {
+    String m =
+        ScionUtil.getPropertyOrEnv(PROPERTY_UNDERLAY_MODE, ENV_UNDERLAY_MODE, DEFAULT_UNDERLAY_MODE)
+            .toLowerCase();
+    String[] entries = m.split(";");
+    for (int i = 0; i < entries.length; i++) {
+      String e = entries[i].trim();
+      switch (e) {
+        case "udp":
+        case "snap":
+          break;
+        default:
+          throw new UnsupportedOperationException(
+              "Unknown underlay mode for " + PROPERTY_UNDERLAY_MODE + ": \"" + m + "\"");
+      }
+    }
+    return m;
+  }
+
+  public static boolean isUnderlaySnapOnly() {
+    return getUnderlayString().equals("snap");
+  }
+
   public static boolean isUnderlaySnapAllowed() {
-    UnderlayMode mode = getUnderlayMode();
-    return UnderlayMode.SNAP.equals(mode) || UnderlayMode.AUTO.equals(mode);
+    return getUnderlayString().contains("snap");
   }
 
   public static boolean isUnderlayUdpAllowed() {
-    UnderlayMode mode = getUnderlayMode();
-    return UnderlayMode.UDP.equals(mode) || UnderlayMode.AUTO.equals(mode);
+    return getUnderlayString().contains("udp");
   }
 
   public static String getSnapControlPlaneAddress() {

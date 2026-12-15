@@ -66,8 +66,8 @@ class LocalAsFromPathServiceTest {
   }
 
   @Test
-  void create_autoMode_withSnapAndUdp_returnsSnapFirstThenUdp() throws IOException {
-    // "auto" mode: SNAP is preferred, UDP follows as fallback. Whether the SNAP data plane is
+  void create_snapUdpMode_withSnapAndUdp_returnsSnapFirstThenUdp() throws IOException {
+    // "snap;udp": SNAP is preferred, UDP follows as fallback. Whether the SNAP data plane is
     // actually available is only known later (ScionService), so both entries are returned, each
     // with its own ISD-AS.
     Underlays.ListUnderlaysResponse response =
@@ -76,7 +76,7 @@ class LocalAsFromPathServiceTest {
             .setSnap(snapUnderlayWithOneNode())
             .build();
     mock = MockEndhostApi.start(response);
-    System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "auto");
+    System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap;udp");
 
     List<LocalAS> list = LocalAsFromPathService.create(mock.getUrl(), null, TrcStore.createEmpty());
 
@@ -195,51 +195,6 @@ class LocalAsFromPathServiceTest {
     LocalAS localAS = LocalAsFromPathService.create(candidates, null, TrcStore.createEmpty()).get(0);
 
     assertEquals(Collections.singletonList(UDP_ISD_AS), localAS.getIsdAses());
-  }
-
-  @Test
-  void getSnapControlAddresses_secureEndhostApi_usesAdvertisedAddresses() {
-    Underlays.ListUnderlaysResponse response =
-        Underlays.ListUnderlaysResponse.newBuilder().setSnap(snapUnderlayWithOneNode()).build();
-    for (String url : new String[] {"https://endhost.example.com", "http://127.0.0.1:8080"}) {
-      assertEquals(
-          Collections.singletonList("https://snap.example.com:5001"),
-          LocalAsFromPathService.getSnapControlAddresses(response, url),
-          url);
-    }
-  }
-
-  @Test
-  void getSnapControlAddresses_insecureEndhostApi_ignoresAdvertisedAddresses() {
-    // An on-path attacker could replace them: they would receive the SNAP token.
-    Underlays.ListUnderlaysResponse response =
-        Underlays.ListUnderlaysResponse.newBuilder().setSnap(snapUnderlayWithOneNode()).build();
-    for (String url : new String[] {"http://192.0.2.1:8080", "http://endhost.example.com"}) {
-      assertTrue(LocalAsFromPathService.getSnapControlAddresses(response, url).isEmpty(), url);
-    }
-  }
-
-  @Test
-  void getSnapControlAddresses_insecureEndhostApi_snapRequired_explainsWhy() {
-    Underlays.ListUnderlaysResponse response =
-        Underlays.ListUnderlaysResponse.newBuilder().setSnap(snapUnderlayWithOneNode()).build();
-    System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap");
-    ScionRuntimeException e =
-        assertThrows(
-            ScionRuntimeException.class,
-            () -> LocalAsFromPathService.getSnapControlAddresses(response, "http://192.0.2.1:80"));
-    assertTrue(e.getMessage().contains("https"), e.getMessage());
-    assertTrue(e.getMessage().contains(Constants.ENV_SNAP_CONTROL_PLANE), e.getMessage());
-
-    // With an explicit SNAP control service, the advertised ones are just ignored.
-    System.setProperty(Constants.PROPERTY_SNAP_CONTROL_PLANE, "https://snap.example.com");
-    try {
-      assertTrue(
-          LocalAsFromPathService.getSnapControlAddresses(response, "http://192.0.2.1:80")
-              .isEmpty());
-    } finally {
-      System.clearProperty(Constants.PROPERTY_SNAP_CONTROL_PLANE);
-    }
   }
 
   private static Underlays.UdpUnderlay udpUnderlayWithOneRouter() {

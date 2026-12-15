@@ -350,9 +350,10 @@ or specifying a local topology file or a topology server address.
 The requestMethod `Scion.defaultService()` (internally called by `ScionDatagramChannel.open()`) will 
 attempt to get network information in the following order until it succeeds:
 - For debugging: Check for local topology file (if file name is provided)
-- If the underlay mode is `snap` or `auto`: SNAP bootstrap (if configured), see
+- Depending on the **presence** and **order** of the underlay mode entries:
+  - If the underlay mode contains `udp`: check for path service (new endhost API, if address is provided)
+  - If the underlay mode contains `snap`: SNAP bootstrap (if configured), see
   [SNAP](#snap----warning-support-is-experimental-api-is-not-stable).
-- Check for path service (new endhost API, if address is provided)
 - For debugging: Check for bootstrap server address (if address is provided)
 - For debugging: Check for DNS records in non-default DNS server (if DNS server name is provided)
 - Check for daemon
@@ -414,8 +415,7 @@ endhost sends and receives all SCION traffic through an encrypted, WireGuard-lik
 data plane, instead of talking to the border routers directly. This works behind a NAT and lets
 endhosts use SCION even if their local network does not offer it.
 
-SNAP is only used if the underlay mode is `snap` (SNAP is required) or `auto` (SNAP if available,
-otherwise UDP), and only if JPAN bootstraps via an endhost API. SNAP requires a token, either:
+SNAP is only used if the underlay mode contains `snap` (e.g. `snap`, `snap;udp` or `udp;snap`). SNAP also requires an API token, either derived from:
 - an API key and an authentication service, which issues (and renews) tokens. The endhost APIs
   are found via the discovery service that the authentication service provides, or else the
   global one (`https://discovery.scion.anapaya.net`). This is the preferred way:
@@ -427,13 +427,12 @@ otherwise UDP), and only if JPAN bootstraps via an endhost API. SNAP requires a 
 - or an explicit token, together with an endhost API (`SCION_BOOTSTRAP_PATH_SERVICE`) or an endhost
   API discovery service (`SCION_SNAP_PS_DISCOVERY`). The token is not renewed.
 
-If SNAP fails, `snap` mode reports an error and `auto` mode falls back to UDP. The authentication
-service and the SNAP control plane (advertised by the endhost API unless set explicitly) must use
-https; plain http is only accepted for loopback addresses.
+For SNAP, the authentication service and the SNAP control plane (advertised by the endhost
+API unless set explicitly) must use https; plain http is only accepted for loopback addresses.
 
 | Option                                    | Java property                       | Environment variable           | Default value |
 |-------------------------------------------|-------------------------------------|--------------------------------|---------------|
-| Underlay: `udp`, `snap` or `auto`         | `org.scion.underlay.mode`           | `SCION_UNDERLAY_MODE`          | `udp`         |
+| Underlay, `;`-separated: `udp`, `snap`    | `org.scion.underlay.mode`           | `SCION_UNDERLAY_MODE`          | `udp`         |
 | SNAP authentication service (address/URL) | `org.scion.snap.auth.service`       | `SCION_SNAP_AUTH_SERVICE`      |               |
 | SNAP authentication key (API key)         | `org.scion.snap.auth.key`           | `SCION_SNAP_AUTH_KEY`          |               |
 | SNAP token (instead of an API key)        | `org.scion.snap.authToken`          | `SCION_SNAP_AUTH_TOKEN`        |               |

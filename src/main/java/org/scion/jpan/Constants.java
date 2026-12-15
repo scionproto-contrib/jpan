@@ -66,13 +66,12 @@ public final class Constants {
   /** Snap API key. */
   public static final String ENV_SNAP_AUTH_KEY = "SCION_SNAP_AUTH_KEY";
 
-  /** Transport underlay mode: "udp" (default), "snap" or "auto". */
+  /** Transport underlay mode: ";"-separated order list of modes: "udp" (default), or "snap". */
   public static final String PROPERTY_UNDERLAY_MODE = "org.scion.underlay.mode";
 
-  /** Transport underlay mode: "udp" (default), "snap" or "auto". */
+  /** Transport underlay mode: ";"-separated order list of modes: "udp" (default), or "snap". */
   public static final String ENV_UNDERLAY_MODE = "SCION_UNDERLAY_MODE";
 
-  // TODO change to "auto" once SNAP is matured.
   public static final String DEFAULT_UNDERLAY_MODE = "udp";
 
   /** Optional explicit SNAP control-plane endpoint (host:port or URL). */

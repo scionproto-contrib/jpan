@@ -130,7 +130,6 @@ public final class SnapControlClient {
       }
       return new SnapDataPlane(dpAddress, snapTunControl, serverStaticX25519, tokenSource);
     } catch (IOException | IllegalArgumentException e) {
-      // Not an error in "auto" mode (UDP is used instead); in "snap" mode the caller throws.
       LOG.warn("SNAP GetSnapDataPlaneAddress failed: {}", e.toString());
       return null;
     }

@@ -39,15 +39,15 @@ import org.scion.jpan.testutil.MockSnapApiTokenService;
 import org.scion.jpan.testutil.SimpleHttpServer;
 
 /**
- * Covers {@code org.scion.underlay.mode=auto}: SNAP should be used opportunistically, but a missing
- * or unreachable SNAP control endpoint must fall back to plain UDP rather than failing {@code
- * ScionService}/channel construction, so a transient SNAP outage can't break an application that
- * never asked for SNAP specifically.
+ * Covers {@code org.scion.underlay.mode=snap;udp}: SNAP should be used opportunistically, but a
+ * missing or unreachable SNAP control endpoint must fall back to plain UDP rather than failing
+ * {@code ScionService}/channel construction, so a transient SNAP outage can't break an application
+ * that does not require SNAP.
  *
  * <p>None of these tests configure a SNAP control-plane entry ({@link MockNetwork2#startPS}, not
  * {@code startSnap}), so the endhost API genuinely advertises no usable SNAP entry.
  */
-class ScionServiceSnapAutoFallbackTest {
+class ScionServiceSnapModeFallbackTest {
 
   @AfterEach
   void afterEach() {
@@ -59,12 +59,12 @@ class ScionServiceSnapAutoFallbackTest {
   }
 
   @Test
-  void autoMode_noSnapControlEndpointAdvertised_fallsBackToPlainUdp() throws Exception {
+  void snapUdpMode_noSnapControlEndpointAdvertised_fallsBackToPlainUdp() throws Exception {
     try (MockNetwork2 nw = MockNetwork2.startPS(MockNetwork2.Topology.TINY4B, "ASff00_0_112")) {
-      System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "auto");
+      System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap;udp");
 
-      // Must not throw: ScionService.initializeSnapDataPlaneIfEnabled() should treat "no SNAP
-      // control endpoint available" as "use plain UDP" rather than a hard failure under auto.
+      // Must not throw: with "snap;udp", ScionService.initializeSnapDataPlaneIfEnabled() should
+      // treat "no SNAP control endpoint available" as "use plain UDP" rather than a hard failure.
       ScionService service = Scion.defaultService();
       assertNull(PackageVisibilityHelper.getSnapDataPlaneAddress(service));
 
@@ -77,7 +77,7 @@ class ScionServiceSnapAutoFallbackTest {
   }
 
   @Test
-  void autoMode_snapControlEndpointUnreachable_fallsBackToPlainUdp() throws Exception {
+  void snapUdpMode_snapControlEndpointUnreachable_fallsBackToPlainUdp() throws Exception {
     try (MockNetwork2 nw = MockNetwork2.startPS(MockNetwork2.Topology.TINY4B, "ASff00_0_112")) {
       // A concrete, momentarily-bound-then-released port: guaranteed free, so the SNAP control
       // request fails with connection-refused (as opposed to "no control node advertised" above,
@@ -86,7 +86,7 @@ class ScionServiceSnapAutoFallbackTest {
       try (ServerSocket socket = new ServerSocket(0)) {
         deadPort = socket.getLocalPort();
       }
-      System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "auto");
+      System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap;udp");
       System.setProperty(Constants.PROPERTY_SNAP_CONTROL_PLANE, "http://127.0.0.1:" + deadPort);
 
       ScionService service = Scion.defaultService();
@@ -104,7 +104,7 @@ class ScionServiceSnapAutoFallbackTest {
   }
 
   @Test
-  void autoMode_onlySnapAdvertised_snapUnreachable_throws() throws Exception {
+  void snapUdpMode_onlySnapAdvertised_snapUnreachable_throws() throws Exception {
     // The endhost API advertises only SNAP, and its data plane is unreachable. There is no UDP
     // underlay to fall back to, so service creation fails instead of returning a service that
     // cannot send anything.
@@ -125,7 +125,7 @@ class ScionServiceSnapAutoFallbackTest {
       for (MockPathService ps : nw.getPathServices()) {
         ps.setUnderlaysResponse(snapOnly);
       }
-      System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "auto");
+      System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap;udp");
 
       Exception e = assertThrows(ScionRuntimeException.class, Scion::defaultService);
       assertTrue(e.getMessage().contains("no SNAP data plane available"), e.getMessage());
@@ -133,12 +133,12 @@ class ScionServiceSnapAutoFallbackTest {
   }
 
   @Test
-  void autoMode_snapAuthServiceUnreachable_fallsBackToOtherBootstrap() throws Exception {
+  void snapUdpMode_snapAuthServiceUnreachable_fallsBackToOtherBootstrap() throws Exception {
     try (MockNetwork2 nw = MockNetwork2.startPS(MockNetwork2.Topology.TINY4B, "ASff00_0_112")) {
-      System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "auto");
+      System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap;udp");
       setUnreachableAuthService();
 
-      // Before, the AA failure made service creation throw, also in "auto" mode.
+      // Before, the AA failure made service creation throw, also in "snap;udp" mode.
       ScionService service = Scion.defaultService();
       assertNull(PackageVisibilityHelper.getSnapDataPlaneAddress(service));
     }
@@ -155,10 +155,10 @@ class ScionServiceSnapAutoFallbackTest {
   }
 
   @Test
-  void autoMode_snapBootstrapFails_fallbackDoesNotUseClosedTokenSource() throws Exception {
+  void snapUdpMode_snapBootstrapFails_fallbackDoesNotUseClosedTokenSource() throws Exception {
     try (MockNetwork2 nw = MockNetwork2.startPS(MockNetwork2.Topology.TINY4B, "ASff00_0_112");
         MockSnapApiTokenService aa = MockSnapApiTokenService.start()) {
-      System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "auto");
+      System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap;udp");
       nw.useSnapApiKey(aa);
       // ListUnderlays fails once on both path services, so only the SNAP bootstrap fails.
       for (MockPathService ps : nw.getPathServices()) {
@@ -189,9 +189,9 @@ class ScionServiceSnapAutoFallbackTest {
   }
 
   @Test
-  void autoMode_snapConfigError_stillThrows() {
+  void snapUdpMode_snapConfigError_stillThrows() {
     // A configuration error is not a reason to fall back.
-    System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "auto");
+    System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap;udp");
     System.setProperty(Constants.PROPERTY_SNAP_AUTH_KEY, MockSnapApiTokenService.API_KEY);
     Exception e = assertThrows(ScionRuntimeException.class, Scion::defaultService);
     assertTrue(e.getMessage().contains("no auth service"), e.getMessage());
@@ -220,7 +220,7 @@ class ScionServiceSnapAutoFallbackTest {
 
   @Test
   void snapMode_noSnapControlEndpointAdvertised_stillThrows() throws Exception {
-    // Regression guard: the auto-mode fallback above must not weaken strict "snap" mode, which
+    // Regression guard: the "snap;udp" fallback above must not weaken strict "snap" mode, which
     // should keep failing loudly when SNAP is unavailable rather than silently using plain UDP.
     try (MockNetwork2 nw = MockNetwork2.startPS(MockNetwork2.Topology.TINY4B, "ASff00_0_112")) {
       System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap");

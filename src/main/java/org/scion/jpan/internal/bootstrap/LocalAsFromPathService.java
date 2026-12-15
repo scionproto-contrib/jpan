@@ -17,7 +17,6 @@ package org.scion.jpan.internal.bootstrap;
 import java.io.IOException;
 import java.util.*;
 import java.util.stream.Collectors;
-import org.scion.jpan.Constants;
 import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.internal.snap.SnapTokenSource;
 import org.scion.jpan.internal.util.Config;
@@ -48,30 +47,30 @@ public class LocalAsFromPathService {
     QueryResult result = query(snList, pathService, token);
     Underlays.ListUnderlaysResponse u = result.response;
 
-     if (u.hasSnap() && Config.isUnderlaySnapAllowed()) {
-      localASList.addAll(createSnaps(u.getSnap(), snList, result, tokenSource, trcStore));
-      // Also add UDP as fallback if possible and if it was not added before
-//      if (u.hasUdp() && (localASList.isEmpty() || localASList.get(0).isSnap())) {
-//        localASList.add(createUdp(u, snList, tokenSource, trcStore));
-//      }
-
-
+    for (Config.UnderlayMode mode : Config.getUnderlayMode()) {
+      switch (mode) {
+        case SNAP:
+          if (u.hasSnap()) {
+            localASList.addAll(createSnaps(u.getSnap(), snList, result, tokenSource, trcStore));
+          }
+          if (Config.hasSnapControlPlaneAddress()
+              && localASList.stream().noneMatch(LocalAS::isSnap)) {
+            // The endhost API advertised no (usable) SNAP, but a SNAP control service is configured
+            // explicitly: use that one, see SnapControlClient.create().
+            localASList.add(createSnapFromExplicitConfig(u, snList, tokenSource, trcStore));
+          }
+          break;
+        case UDP:
+          if (u.hasUdp()) {
+            localASList.add(createUdp(u, snList, tokenSource, trcStore));
+          }
+          break;
+        default:
+          throw new UnsupportedOperationException("mode: " + mode);
+      }
 
       // TODO port ranges
       // TODO get API version
-
-    }
-
-    // The endhost API advertised no (usable) SNAP, but a SNAP control service is configured
-    // explicitly: use that one, see SnapControlClient.create().
-    if (Config.isUnderlaySnapAllowed()
-        && Config.hasSnapControlPlaneAddress()
-        && localASList.stream().noneMatch(LocalAS::isSnap)) {
-      localASList.add(createSnapFromExplicitConfig(u, snList, tokenSource, trcStore));
-    }
-
-    if (u.hasUdp() && Config.isUnderlayUdpAllowed()) {
-      localASList.add(createUdp(u, snList, tokenSource, trcStore));
     }
 
     if (localASList.isEmpty()) {
@@ -87,72 +86,55 @@ public class LocalAsFromPathService {
    * own, which would then receive the SNAP token and could hand out its own data plane key. An
    * explicitly configured SNAP control address is still used, see {@code
    * SnapControlClient.create()}.
-   *
-   * @throws ScionRuntimeException if the addresses are ignored, but SNAP is required and no SNAP
-   *     control service is configured explicitly
    */
-  static List<LocalAS> createSnaps(Underlays.SnapUnderlay u,
-                                   List<LocalAS.ServiceNode> snList,
-                                   QueryResult result,
-                                   SnapTokenSource tokenSource,
-                                   TrcStore trcStore) {
+  static List<LocalAS> createSnaps(
+      Underlays.SnapUnderlay u,
+      List<LocalAS.ServiceNode> snList,
+      QueryResult result,
+      SnapTokenSource tokenSource,
+      TrcStore trcStore) {
     List<LocalAS> snaps = new ArrayList<>();
     for (Underlays.Snap snap : u.getSnapsList()) {
       LOG.debug(
-              "ListUnderlays snap node: address={} isd_ases={}",
-              snap.getAddress(),
-              snap.getIsdAsesList());
+          "ListUnderlays snap node: address={} isd_ases={}",
+          snap.getAddress(),
+          snap.getIsdAsesList());
       snaps.add(createSnap(snap, snList, tokenSource, trcStore));
     }
     if (snaps.isEmpty()) {
       LOG.debug("ListUnderlays snap field present but snap list is empty");
     } else if (!HttpEndpoint.isSecure(result.baseUrl)) {
-      if (Config.getUnderlayMode() == Config.UnderlayMode.SNAP) {
-        LOG.warn("SNAP underlay preferred but endhost API advertised no usable SNAP entry");
-      }
-      if (Config.getUnderlayMode() == Config.UnderlayMode.SNAP
-              && !Config.hasSnapControlPlaneAddress()) {
-        throw new ScionRuntimeException(
-                "SNAP is required, but the SNAP control addresses of the endhost API "
-                        + result.baseUrl
-                        + " are ignored because it does not use https. Use an https endhost API or set the"
-                        + " SNAP control service explicitly ("
-                        + Constants.ENV_SNAP_CONTROL_PLANE
-                        + " / "
-                        + Constants.PROPERTY_SNAP_CONTROL_PLANE
-                        + ").");
-      }
-      LOG.warn("Ignoring SNAP control addresses from insecure (non-https) endhost API {}", result.baseUrl);
+      LOG.warn(
+          "Ignoring SNAP control addresses from insecure (non-https) endhost API {}",
+          result.baseUrl);
       return Collections.emptyList();
     }
     return snaps;
   }
 
   private static LocalAS createSnap(
-          Underlays.Snap snap,
-          List<LocalAS.ServiceNode> snList,
-          SnapTokenSource tokenSource,
-          TrcStore trcStore) {
+      Underlays.Snap snap,
+      List<LocalAS.ServiceNode> snList,
+      SnapTokenSource tokenSource,
+      TrcStore trcStore) {
     List<Long> isdAs = snap.getIsdAsesList().stream().distinct().collect(Collectors.toList());
     if (isdAs.isEmpty()) {
-      if (Config.getUnderlayMode() == Config.UnderlayMode.SNAP) {
-        LOG.warn("SNAP underlay preferred but endhost API advertised no usable SNAP entry");
+      if (Config.isUnderlaySnapAllowed()) {
+        LOG.warn("SNAP underlay requested but endhost API advertised no usable SNAP entry");
       }
     }
-    return
-            new LocalAS(
-                    LocalAS.Type.SNAP,
-                    isdAs,
-                    false, // TODO?
-                    1200, // TODO
-                    LocalAS.DispatcherPortRange.createAll(), // TODO
-                    snList,
-                    Collections.emptyList(),
-                    Collections.emptyList(),
-                    //getSnapControlAddresses(u, result.baseUrl),
-                    Collections.singletonList(snap.getAddress()),
-                    tokenSource,
-                    trcStore);
+    return new LocalAS(
+        LocalAS.Type.SNAP,
+        isdAs,
+        false, // TODO?
+        1200, // TODO
+        LocalAS.DispatcherPortRange.createAll(), // TODO
+        snList,
+        Collections.emptyList(),
+        Collections.emptyList(),
+        Collections.singletonList(snap.getAddress()),
+        tokenSource,
+        trcStore);
   }
 
   /**
@@ -248,64 +230,6 @@ public class LocalAsFromPathService {
       list.add(br);
     }
     return list;
-  }
-
-  /**
-   * The SNAP control addresses of a response that was not authenticated (plain http to a
-   * non-loopback address) are not used: an on-path attacker could replace them with a server of its
-   * own, which would then receive the SNAP token and could hand out its own data plane key. An
-   * explicitly configured SNAP control address is still used, see {@code
-   * SnapControlClient.create()}.
-   *
-   * @param baseUrl the URL of the endhost API that sent the response
-   * @throws ScionRuntimeException if the addresses are ignored, but SNAP is required and no SNAP
-   *     control service is configured explicitly
-   * @deprecated
-   */
-  @Deprecated // TODO remove
-  static List<String> getSnapControlAddresses(Underlays.ListUnderlaysResponse u, String baseUrl) {
-    if (!u.hasSnap()) {
-      LOG.debug("ListUnderlays response has no snap field");
-      return Collections.emptyList();
-    }
-    List<String> snaps = new ArrayList<>();
-    for (Underlays.Snap snap : u.getSnap().getSnapsList()) {
-      LOG.debug(
-          "ListUnderlays snap node: address={} isd_ases={}",
-          snap.getAddress(),
-          snap.getIsdAsesList());
-      snaps.add(snap.getAddress());
-    }
-    if (snaps.isEmpty()) {
-      LOG.debug("ListUnderlays snap field present but snap list is empty");
-    } else if (!HttpEndpoint.isSecure(baseUrl)) {
-      if (Config.getUnderlayMode() == Config.UnderlayMode.SNAP
-          && !Config.hasSnapControlPlaneAddress()) {
-        throw new ScionRuntimeException(
-            "SNAP is required, but the SNAP control addresses of the endhost API "
-                + baseUrl
-                + " are ignored because it does not use https. Use an https endhost API or set the"
-                + " SNAP control service explicitly ("
-                + Constants.ENV_SNAP_CONTROL_PLANE
-                + " / "
-                + Constants.PROPERTY_SNAP_CONTROL_PLANE
-                + ").");
-      }
-      LOG.warn("Ignoring SNAP control addresses from insecure (non-https) endhost API {}", baseUrl);
-      return Collections.emptyList();
-    }
-    return snaps;
-  }
-
-  private static List<Long> getLocalIsdAsFromSnap(Underlays.ListUnderlaysResponse u) {
-    if (!u.hasSnap() || u.getSnap().getSnapsCount() == 0) {
-      return Collections.emptyList();
-    }
-    Underlays.Snap snap = u.getSnap().getSnaps(0);
-    if (snap.getIsdAsesCount() == 0) {
-      return Collections.emptyList();
-    }
-    return snap.getIsdAsesList().stream().distinct().collect(Collectors.toList());
   }
 
   private static QueryResult query(
