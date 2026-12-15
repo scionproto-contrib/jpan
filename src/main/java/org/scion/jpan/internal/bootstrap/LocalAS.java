@@ -147,14 +147,22 @@ public class LocalAS {
   @Override
   public String toString() {
     StringBuilder sb = new StringBuilder();
+    sb.append("Type: ").append(type).append('\n');
     sb.append("ISD/AS: ").append(localIsdAs).append('\n');
     sb.append("Core: ").append(isCoreAs).append('\n');
     sb.append("MTU: ").append(localMtu).append('\n');
-    for (ServiceNode sn : controlServices) {
-      sb.append("Control server:   ").append(sn).append('\n');
+    if (snapControlAddress != null) {
+      sb.append("SNAP control:     ").append(snapControlAddress).append('\n');
     }
-    for (ServiceNode sn : discoveryServices) {
-      sb.append("Discovery server: ").append(sn).append('\n');
+    if (controlServices != null) {
+      for (ServiceNode sn : controlServices) {
+        sb.append("Control server:   ").append(sn).append('\n');
+      }
+    }
+    if (discoveryServices != null) {
+      for (ServiceNode sn : discoveryServices) {
+        sb.append("Discovery server: ").append(sn).append('\n');
+      }
     }
     return sb.toString();
   }

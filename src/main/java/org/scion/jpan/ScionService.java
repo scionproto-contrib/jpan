@@ -111,7 +111,10 @@ public class ScionService {
           String token = getExplicitSnapToken(builder);
           tokenSource = isEmpty(token) ? null : SnapTokenSource.ofStatic(token);
         }
-        List<LocalAS> localASList = ScionBootstrapper.fromPathService(addressOrHost, tokenSource);
+        List<Config.UnderlayMode> modes =
+            builder.underlayModes != null ? builder.underlayModes : Config.getUnderlayMode();
+        List<LocalAS> localASList =
+            ScionBootstrapper.fromPathService(addressOrHost, tokenSource, modes);
         // The entries are in order of preference. A SNAP entry without data plane is skipped, the
         // next one is tried.
         List<String> unavailableSnaps = new ArrayList<>();
@@ -154,7 +157,9 @@ public class ScionService {
                 + ": no SNAP data plane available ("
                 + String.join("; ", unavailableSnaps)
                 + ")"
-                + (Config.isUnderlayUdpAllowed() ? " and no UDP underlay advertised" : ""));
+                + (modes.contains(Config.UnderlayMode.UDP)
+                    ? " and no UDP underlay advertised"
+                    : ""));
       case BOOTSTRAP_VIA_DNS:
         LOG.info("Bootstrapping control service via DNS: {}", addressOrHost);
         localAS = checkStartShim(ScionBootstrapper.fromDns(addressOrHost));
@@ -277,17 +282,24 @@ public class ScionService {
           break;
         case UDP:
           String pathService = Config.getPathService();
-          if (pathService != null) {
-            try {
-              return create(pathService, Mode.BOOTSTRAP_PATH_SERVICE, builder);
-            } catch (RuntimeException e) {
-              if (isLastMode) {
-                throw e;
-              }
-              // E.g. the endhost API requires a token, which only the SNAP bootstrap obtains.
-              LOG.warn(
-                  "Path service bootstrap failed, trying next underlay mode: {}", e.toString());
+          if (pathService == null) {
+            break;
+          }
+          if (!isLastMode && Config.getSnapAuthKey() != null) {
+            // The SNAP bootstrap follows and obtains the SNAP token with the API key: leave SNAP to
+            // it instead of contacting the SNAP control service without token.
+            builder.underlayModes = Collections.singletonList(Config.UnderlayMode.UDP);
+          }
+          try {
+            return create(pathService, Mode.BOOTSTRAP_PATH_SERVICE, builder);
+          } catch (RuntimeException e) {
+            if (isLastMode) {
+              throw e;
             }
+            // E.g. the endhost API requires a token, which only the SNAP bootstrap obtains.
+            LOG.warn("Path service bootstrap failed, trying next underlay mode: {}", e.toString());
+          } finally {
+            builder.underlayModes = null;
           }
           break;
       }
@@ -631,7 +643,7 @@ public class ScionService {
     return scionPaths;
   }
 
-  public LocalAS getDefaultUnderlay() {
+  private LocalAS getDefaultUnderlay() {
     return localAS.get(0);
   }
 
@@ -726,6 +738,8 @@ public class ScionService {
     String snapApiToken;
     // Set by the bootstrap, takes precedence over snapApiToken.
     SnapTokenSource snapTokenSource;
+    // Set by the bootstrap: the underlay modes to use; null for the configured ones.
+    List<Config.UnderlayMode> underlayModes;
 
     public static Builder<ScionService> create() {
       return new Builder<>();

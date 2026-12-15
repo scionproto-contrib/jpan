@@ -25,6 +25,7 @@ import org.junit.jupiter.api.Test;
 import org.scion.jpan.Constants;
 import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.ScionUtil;
+import org.scion.jpan.internal.util.Config;
 import org.scion.jpan.proto.endhost.Underlays;
 import org.scion.jpan.testutil.SimpleHttpServer;
 
@@ -125,8 +126,65 @@ class LocalAsFromPathServiceTest {
 
     String url = mock.getUrl();
     TrcStore trcStore = TrcStore.createEmpty();
-    assertThrows(
-        ScionRuntimeException.class, () -> LocalAsFromPathService.create(url, null, trcStore));
+    Exception e =
+        assertThrows(
+            ScionRuntimeException.class, () -> LocalAsFromPathService.create(url, null, trcStore));
+    // The message names the underlay mode that found no entry.
+    assertTrue(e.getMessage().contains("[SNAP]"), e.getMessage());
+  }
+
+  @Test
+  void create_explicitModes_returnsOnlyThoseModes() throws IOException {
+    // The modes passed in take precedence over the configured ones.
+    Underlays.ListUnderlaysResponse response =
+        Underlays.ListUnderlaysResponse.newBuilder()
+            .setUdp(udpUnderlayWithOneRouter())
+            .setSnap(snapUnderlayWithOneNode())
+            .build();
+    mock = MockEndhostApi.start(response);
+    System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap;udp");
+
+    List<LocalAS> list =
+        LocalAsFromPathService.create(
+            mock.getUrl(),
+            null,
+            TrcStore.createEmpty(),
+            Collections.singletonList(Config.UnderlayMode.UDP));
+
+    assertEquals(1, list.size());
+    assertFalse(list.get(0).isSnap());
+  }
+
+  @Test
+  void create_explicitSnapControlService_returnsOneSnapEntry() throws IOException {
+    // The explicitly configured SNAP control service is used for every SNAP entry, so only the
+    // first advertised SNAP node is kept.
+    Underlays.ListUnderlaysResponse response =
+        Underlays.ListUnderlaysResponse.newBuilder()
+            .setSnap(
+                Underlays.SnapUnderlay.newBuilder()
+                    .addSnaps(
+                        Underlays.Snap.newBuilder()
+                            .setAddress("https://snap-a.example.com:5001")
+                            .addIsdAses(SNAP_ISD_AS))
+                    .addSnaps(
+                        Underlays.Snap.newBuilder()
+                            .setAddress("https://snap-b.example.com:5001")
+                            .addIsdAses(ScionUtil.parseIA("64-3:0:0"))))
+            .build();
+    mock = MockEndhostApi.start(response);
+    System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap");
+    System.setProperty(Constants.PROPERTY_SNAP_CONTROL_PLANE, "https://snap.example.com");
+    try {
+      List<LocalAS> list =
+          LocalAsFromPathService.create(mock.getUrl(), null, TrcStore.createEmpty());
+
+      assertEquals(1, list.size());
+      assertTrue(list.get(0).isSnap());
+      assertEquals(Collections.singletonList(SNAP_ISD_AS), list.get(0).getIsdAses());
+    } finally {
+      System.clearProperty(Constants.PROPERTY_SNAP_CONTROL_PLANE);
+    }
   }
 
   @Test

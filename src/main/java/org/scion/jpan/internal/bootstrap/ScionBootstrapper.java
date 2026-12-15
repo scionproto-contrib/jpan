@@ -29,6 +29,7 @@ import org.scion.jpan.ScionException;
 import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.internal.paths.DaemonServiceGrpc;
 import org.scion.jpan.internal.snap.SnapTokenSource;
+import org.scion.jpan.internal.util.Config;
 import org.scion.jpan.internal.util.IPHelper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -76,8 +77,8 @@ public class ScionBootstrapper {
   }
 
   public static synchronized List<LocalAS> fromPathService(
-      String addressOrHost, SnapTokenSource tokenSource) {
-    return LocalAsFromPathService.create(addressOrHost, tokenSource, TrcStore.createEmpty());
+      String addressOrHost, SnapTokenSource tokenSource, List<Config.UnderlayMode> modes) {
+    return LocalAsFromPathService.create(addressOrHost, tokenSource, TrcStore.createEmpty(), modes);
   }
 
   private static LocalAS readTopoFile(java.nio.file.Path file) {

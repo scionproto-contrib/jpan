@@ -37,30 +37,48 @@ public class LocalAsFromPathService {
   private LocalAsFromPathService() {}
 
   /**
-   * @param pathService one or more path service addresses, separated by ';'
-   * @param tokenSource source of the SNAP auth token; {@code null} if there is none.
-   * @param trcStore TRC store
+   * Like {@link #create(String, SnapTokenSource, TrcStore, List)}, for the configured underlay
+   * modes.
    */
   public static List<LocalAS> create(
       String pathService, SnapTokenSource tokenSource, TrcStore trcStore) {
+    return create(pathService, tokenSource, trcStore, Config.getUnderlayMode());
+  }
+
+  /**
+   * @param pathService one or more path service addresses, separated by ';'
+   * @param tokenSource source of the SNAP auth token; {@code null} if there is none.
+   * @param trcStore TRC store
+   * @param modes the underlay modes to return entries for, in order of preference
+   * @return the entries for the underlay modes, in the order of the modes
+   * @throws ScionRuntimeException if the endhost API is unreachable or offers none of the modes
+   */
+  public static List<LocalAS> create(
+      String pathService,
+      SnapTokenSource tokenSource,
+      TrcStore trcStore,
+      List<Config.UnderlayMode> modes) {
     List<LocalAS.ServiceNode> snList = getServiceNodeList(pathService);
     String token = tokenSource == null ? null : tokenSource.getToken();
     QueryResult result = query(snList, pathService, token);
     Underlays.ListUnderlaysResponse u = result.response;
 
-    // The entries are in the order of the underlay modes.
     List<LocalAS> localASList = new ArrayList<>();
-    for (Config.UnderlayMode mode : Config.getUnderlayMode()) {
+    for (Config.UnderlayMode mode : modes) {
       switch (mode) {
         case SNAP:
           List<LocalAS> snaps =
               u.hasSnap()
                   ? createSnaps(u.getSnap(), snList, result.baseUrl, tokenSource, trcStore)
                   : Collections.emptyList();
-          if (snaps.isEmpty() && Config.hasSnapControlPlaneAddress()) {
-            // The endhost API advertised no (usable) SNAP, but a SNAP control service is configured
-            // explicitly: use that one, see SnapControlClient.create().
-            snaps = createSnapFromExplicitConfig(u, snList, tokenSource, trcStore);
+          if (Config.hasSnapControlPlaneAddress()) {
+            // SnapControlClient.create() uses the explicitly configured SNAP control service for
+            // every SNAP entry, so one entry is enough. If the endhost API advertised no (usable)
+            // SNAP, the ISD-AS is taken from the UDP underlay.
+            snaps =
+                snaps.isEmpty()
+                    ? createSnapFromExplicitConfig(u, snList, tokenSource, trcStore)
+                    : snaps.subList(0, 1);
           }
           localASList.addAll(snaps);
           break;
@@ -77,7 +95,10 @@ public class LocalAsFromPathService {
 
     if (localASList.isEmpty()) {
       throw new ScionRuntimeException(
-          "No usable underlay: endhost API returned no UDP routers and no usable SNAP entry");
+          "No usable underlay: endhost API "
+              + result.baseUrl
+              + " advertised no usable entry for underlay mode "
+              + modes);
     }
     return localASList;
   }
