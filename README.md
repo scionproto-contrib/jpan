@@ -351,9 +351,11 @@ The requestMethod `Scion.defaultService()` (internally called by `ScionDatagramC
 attempt to get network information in the following order until it succeeds:
 - For debugging: Check for local topology file (if file name is provided)
 - Depending on the **presence** and **order** of the underlay mode entries:
-  - If the underlay mode contains `udp`: check for path service (new endhost API, if address is provided)
-  - If the underlay mode contains `snap`: SNAP bootstrap (if configured), see
-  [SNAP](#snap----warning-support-is-experimental-api-is-not-stable).
+  - If the underlay mode contains `udp`: check for path service (new endhost API, if address is
+    provided)
+  - If the underlay mode contains `snap`: SNAP bootstrap (if SNAP credentials are configured; this
+    also uses the path service if one is configured), see
+    [SNAP](#snap----warning-support-is-experimental-api-is-not-stable).
 - For debugging: Check for bootstrap server address (if address is provided)
 - For debugging: Check for DNS records in non-default DNS server (if DNS server name is provided)
 - Check for daemon
@@ -415,7 +417,15 @@ endhost sends and receives all SCION traffic through an encrypted, WireGuard-lik
 data plane, instead of talking to the border routers directly. This works behind a NAT and lets
 endhosts use SCION even if their local network does not offer it.
 
-SNAP is only used if the underlay mode contains `snap` (e.g. `snap`, `snap;udp` or `udp;snap`). SNAP also requires an API token, either derived from:
+SNAP is only used if the underlay mode contains `snap`, and only if JPAN bootstraps via an
+endhost API. The underlay mode is an ordered, `;`-separated list:
+- `snap`: SNAP is required. If SNAP is not available, JPAN reports an error.
+- `snap;udp`: SNAP if available, otherwise UDP (e.g. if the SNAP data plane cannot be reached).
+- `udp;snap`: UDP if the endhost API advertises UDP routers, otherwise SNAP. Note that JPAN does
+  not check whether the advertised routers can actually be reached: if they cannot (e.g. behind a
+  NAT or firewall), JPAN still uses UDP and does not fall back to SNAP.
+
+SNAP also requires a token, either:
 - an API key and an authentication service, which issues (and renews) tokens. The endhost APIs
   are found via the discovery service that the authentication service provides, or else the
   global one (`https://discovery.scion.anapaya.net`). This is the preferred way:

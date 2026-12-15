@@ -85,9 +85,7 @@ public class ScionService {
 
   static <T extends ScionService> T create(String addressOrHost, Mode mode, Builder<T> builder) {
     final LocalAS localAS;
-    if (mode != Mode.BOOTSTRAP_PATH_SERVICE
-        && Config.isUnderlaySnapAllowed()
-        && !Config.isUnderlayUdpAllowed()) {
+    if (mode != Mode.BOOTSTRAP_PATH_SERVICE && Config.isUnderlaySnapOnly()) {
       // Only the path service (endhost API) advertises a SNAP data plane. Fail here rather than
       // on every channel creation.
       throw new ScionRuntimeException(
@@ -115,9 +113,9 @@ public class ScionService {
           tokenSource = isEmpty(token) ? null : SnapTokenSource.ofStatic(token);
         }
         List<LocalAS> localASList = ScionBootstrapper.fromPathService(addressOrHost, tokenSource);
-        // TODO check comment
-        // The entries are in order of preference. If SNAP is required, a SNAP entry without data
-        // plane throws.
+        // The entries are in order of preference. If SNAP is the only underlay
+        // mode, a SNAP entry without data plane throws. Otherwise (UDP is also allowed), such an
+        // entry is skipped and the next one is tried.
         for (LocalAS snapOrUdpAS : localASList) {
           SnapDataPlane snapDataPlane = initializeSnapDataPlaneIfEnabled(snapOrUdpAS);
           if (snapOrUdpAS.isSnap() && snapDataPlane == null) {
@@ -193,7 +191,7 @@ public class ScionService {
     if (!Config.isUnderlaySnapAllowed() || !localAS.isSnap()) {
       return null;
     }
-    boolean isSnapRequired = !Config.isUnderlayUdpAllowed();
+    boolean isSnapRequired = Config.isUnderlaySnapOnly();
     // This just creates configuration classes. ANd a factory method for creating data planes.
     List<SnapControlClient> controlClients = SnapControlClient.create(localAS);
     if (controlClients.isEmpty()) {
@@ -269,14 +267,19 @@ public class ScionService {
           try {
             T service = serviceFromSnapAuth(builder);
             if (service == null && Config.isUnderlaySnapOnly()) {
+              // Without SNAP credentials the other bootstrap methods cannot provide SNAP either.
               throw new ScionRuntimeException(
-                  "SNAP required per mode setting but SNAP not available.");
+                  "SNAP is required ("
+                      + Constants.ENV_UNDERLAY_MODE
+                      + "=snap), but no SNAP credentials are configured: set an API key and an"
+                      + " authentication service, or a token together with an endhost API "
+                      + " or an endhost API discovery service.");
             }
             if (service != null) {
               return service;
             }
           } catch (RuntimeException e) {
-            if (!Config.isUnderlayUdpAllowed()) {
+            if (Config.isUnderlaySnapOnly()) {
               throw e;
             }
             // SNAP if available, otherwise UDP.

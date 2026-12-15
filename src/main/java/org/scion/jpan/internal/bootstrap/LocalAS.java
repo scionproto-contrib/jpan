@@ -70,29 +70,6 @@ public class LocalAS {
     this.trcStore = trcStore;
   }
 
-  // TODO remove
-//  /**
-//   * @return this AS for the UDP underlay, used if the SNAP data plane is not available: with the
-//   *     ISD-AS of the UDP border routers (the SNAP AS may differ) and without SNAP control nodes.
-//   */
-//  public LocalAS withoutSnap() {
-//    if (udpIsdAs.isEmpty() || (udpIsdAs.equals(localIsdAs) && snapControlAddresses.isEmpty())) {
-//      return this;
-//    }
-//    return new LocalAS(
-//        udpIsdAs,
-//        isCoreAs,
-//        localMtu,
-//        portRange,
-//        controlServices,
-//        discoveryServices,
-//        borderRouters,
-//        Collections.emptyList(),
-//        snapTokenSource,
-//        trcStore,
-//        udpIsdAs);
-//  }
-
   private static Map<Integer, LocalAS.BorderRouter> initInterfaceIDs(
       List<LocalAS.BorderRouter> borderRouters) {
     Map<Integer, LocalAS.BorderRouter> interfaceIDs = new HashMap<>();

@@ -56,6 +56,7 @@ class ScionServiceSnapModeFallbackTest {
     System.clearProperty(Constants.PROPERTY_SNAP_CONTROL_PLANE);
     System.clearProperty(Constants.PROPERTY_SNAP_AUTH_SERVICE);
     System.clearProperty(Constants.PROPERTY_SNAP_AUTH_KEY);
+    System.clearProperty(Constants.PROPERTY_SNAP_AUTH_TOKEN);
   }
 
   @Test
@@ -224,8 +225,29 @@ class ScionServiceSnapModeFallbackTest {
     // should keep failing loudly when SNAP is unavailable rather than silently using plain UDP.
     try (MockNetwork2 nw = MockNetwork2.startPS(MockNetwork2.Topology.TINY4B, "ASff00_0_112")) {
       System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap");
+      // With a token, the endhost API is queried; it advertises only UDP routers.
+      System.setProperty(Constants.PROPERTY_SNAP_AUTH_TOKEN, "some-token");
 
-      assertThrows(ScionRuntimeException.class, Scion::defaultService);
+      Exception e = assertThrows(ScionRuntimeException.class, Scion::defaultService);
+      assertTrue(e.getMessage().contains("No usable underlay"), e.getMessage());
+    }
+  }
+
+  @Test
+  void snapMode_noSnapCredentials_throwsWithHint() throws Exception {
+    // Without credentials, SNAP cannot work with any bootstrap method: fail right away and say
+    // what is missing, instead of trying the other bootstrap methods (DNS, daemon, ...).
+    try (MockNetwork2 nw = MockNetwork2.startPS(MockNetwork2.Topology.TINY4B, "ASff00_0_112")) {
+      System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap");
+      nw.getPathServices().forEach(MockPathService::getAndResetCallCount);
+
+      Exception e = assertThrows(ScionRuntimeException.class, Scion::defaultService);
+      assertTrue(e.getMessage().contains("no SNAP credentials"), e.getMessage());
+      assertTrue(e.getMessage().contains(Constants.ENV_SNAP_AUTH_KEY), e.getMessage());
+      assertTrue(e.getMessage().contains(Constants.ENV_SNAP_AUTH_TOKEN), e.getMessage());
+      for (MockPathService ps : nw.getPathServices()) {
+        assertEquals(0, ps.getAndResetCallCount());
+      }
     }
   }
 }

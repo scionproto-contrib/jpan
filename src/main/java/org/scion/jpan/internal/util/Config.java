@@ -16,16 +16,14 @@ package org.scion.jpan.internal.util;
 
 import static org.scion.jpan.Constants.*;
 
-import org.scion.jpan.Constants;
-import org.scion.jpan.ScionUtil;
-import org.scion.jpan.internal.snap.SnapControlClient;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import org.scion.jpan.Constants;
+import org.scion.jpan.ScionUtil;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public class Config {
 
@@ -76,10 +74,7 @@ public class Config {
   }
 
   private static void checkedAdd(
-      UnderlayMode mode,
-      String message,
-      List<UnderlayMode> result,
-      Set<UnderlayMode> set) {
+      UnderlayMode mode, String message, List<UnderlayMode> result, Set<UnderlayMode> set) {
     if (set.add(mode)) {
       result.add(mode);
     } else {
@@ -87,35 +82,18 @@ public class Config {
     }
   }
 
-  private static String getUnderlayString() {
-    String m =
-        ScionUtil.getPropertyOrEnv(PROPERTY_UNDERLAY_MODE, ENV_UNDERLAY_MODE, DEFAULT_UNDERLAY_MODE)
-            .toLowerCase();
-    String[] entries = m.split(";");
-    for (int i = 0; i < entries.length; i++) {
-      String e = entries[i].trim();
-      switch (e) {
-        case "udp":
-        case "snap":
-          break;
-        default:
-          throw new UnsupportedOperationException(
-              "Unknown underlay mode for " + PROPERTY_UNDERLAY_MODE + ": \"" + m + "\"");
-      }
-    }
-    return m;
-  }
-
+  /** Whether SNAP is the only underlay mode, i.e. SNAP is required. */
   public static boolean isUnderlaySnapOnly() {
-    return getUnderlayString().equals("snap");
+    List<UnderlayMode> modes = getUnderlayMode();
+    return modes.size() == 1 && modes.get(0) == UnderlayMode.SNAP;
   }
 
   public static boolean isUnderlaySnapAllowed() {
-    return getUnderlayString().contains("snap");
+    return getUnderlayMode().contains(UnderlayMode.SNAP);
   }
 
   public static boolean isUnderlayUdpAllowed() {
-    return getUnderlayString().contains("udp");
+    return getUnderlayMode().contains(UnderlayMode.UDP);
   }
 
   public static String getSnapControlPlaneAddress() {

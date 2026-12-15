@@ -45,7 +45,7 @@ public class ScionServiceExtensionTest {
 
     protected MyLocalAs(List<Long> localIsdAs, boolean isCoreAs) {
       super(
-              Type.E_API_UDP,
+          Type.E_API_UDP,
           localIsdAs,
           isCoreAs,
           1024,

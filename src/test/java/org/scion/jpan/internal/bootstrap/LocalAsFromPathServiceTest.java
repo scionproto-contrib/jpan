@@ -60,7 +60,8 @@ class LocalAsFromPathServiceTest {
     mock = MockEndhostApi.start(response);
     System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap");
 
-    LocalAS localAS = LocalAsFromPathService.create(mock.getUrl(), null, TrcStore.createEmpty()).get(0);
+    LocalAS localAS =
+        LocalAsFromPathService.create(mock.getUrl(), null, TrcStore.createEmpty()).get(0);
 
     assertEquals(Collections.singletonList(SNAP_ISD_AS), localAS.getIsdAses());
   }
@@ -88,6 +89,26 @@ class LocalAsFromPathServiceTest {
     assertFalse(udpAS.isSnap());
     assertEquals(Collections.singletonList(UDP_ISD_AS), udpAS.getIsdAses());
     assertTrue(udpAS.getSnapControlAddresses().isEmpty());
+  }
+
+  @Test
+  void create_udpSnapMode_withSnapAndUdp_returnsUdpFirstThenSnap() throws IOException {
+    // The order of the underlay mode entries decides the order of the entries.
+    Underlays.ListUnderlaysResponse response =
+        Underlays.ListUnderlaysResponse.newBuilder()
+            .setUdp(udpUnderlayWithOneRouter())
+            .setSnap(snapUnderlayWithOneNode())
+            .build();
+    mock = MockEndhostApi.start(response);
+    System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "udp;snap");
+
+    List<LocalAS> list = LocalAsFromPathService.create(mock.getUrl(), null, TrcStore.createEmpty());
+
+    assertEquals(2, list.size());
+    assertFalse(list.get(0).isSnap());
+    assertEquals(Collections.singletonList(UDP_ISD_AS), list.get(0).getIsdAses());
+    assertTrue(list.get(1).isSnap());
+    assertEquals(Collections.singletonList(SNAP_ISD_AS), list.get(1).getIsdAses());
   }
 
   @Test
@@ -133,7 +154,8 @@ class LocalAsFromPathServiceTest {
     mock = MockEndhostApi.start(response);
     // PROPERTY_UNDERLAY_MODE intentionally left unset (default is "udp").
 
-    LocalAS localAS = LocalAsFromPathService.create(mock.getUrl(), null, TrcStore.createEmpty()).get(0);
+    LocalAS localAS =
+        LocalAsFromPathService.create(mock.getUrl(), null, TrcStore.createEmpty()).get(0);
 
     assertEquals(Collections.singletonList(UDP_ISD_AS), localAS.getIsdAses());
   }
@@ -181,6 +203,38 @@ class LocalAsFromPathServiceTest {
   }
 
   @Test
+  void createSnaps_secureEndhostApi_usesAdvertisedAddresses() {
+    // https, or plain http to a loopback address.
+    for (String url : new String[] {"https://endhost.example.com", "http://127.0.0.1:8080"}) {
+      List<LocalAS> snaps = createSnaps(url);
+      assertEquals(1, snaps.size(), url);
+      assertEquals(
+          Collections.singletonList("https://snap.example.com:5001"),
+          snaps.get(0).getSnapControlAddresses(),
+          url);
+    }
+  }
+
+  @Test
+  void createSnaps_insecureEndhostApi_ignoresAdvertisedAddresses() {
+    // An on-path attacker could replace them: they would receive the SNAP token.
+    for (String url : new String[] {"http://192.0.2.1:8080", "http://endhost.example.com"}) {
+      assertTrue(createSnaps(url).isEmpty(), url);
+    }
+  }
+
+  private static List<LocalAS> createSnaps(String endhostApiUrl) {
+    Underlays.ListUnderlaysResponse response =
+        Underlays.ListUnderlaysResponse.newBuilder().setSnap(snapUnderlayWithOneNode()).build();
+    return LocalAsFromPathService.createSnaps(
+        response.getSnap(),
+        Collections.emptyList(),
+        new LocalAsFromPathService.QueryResult(response, endhostApiUrl),
+        null,
+        TrcStore.createEmpty());
+  }
+
+  @Test
   void create_multiCandidate_fallsThroughToSecondOnFirstFailure() throws IOException {
     // A ";"-joined candidate list (as produced by --discovery) must try the next candidate when
     // the first is unreachable, rather than failing outright.
@@ -192,7 +246,8 @@ class LocalAsFromPathServiceTest {
     // real mock server.
     String candidates = "http://127.0.0.1:1;" + mock.getUrl();
 
-    LocalAS localAS = LocalAsFromPathService.create(candidates, null, TrcStore.createEmpty()).get(0);
+    LocalAS localAS =
+        LocalAsFromPathService.create(candidates, null, TrcStore.createEmpty()).get(0);
 
     assertEquals(Collections.singletonList(UDP_ISD_AS), localAS.getIsdAses());
   }

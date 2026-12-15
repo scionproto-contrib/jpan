@@ -257,7 +257,7 @@ public class LocalAsFromPathService {
         Underlays.ListUnderlaysResponse.newBuilder().mergeFrom(response).build(), baseUrl);
   }
 
-  private static final class QueryResult {
+  static final class QueryResult {
     final Underlays.ListUnderlaysResponse response;
     // The endhost API that sent the response.
     final String baseUrl;
