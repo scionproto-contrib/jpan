@@ -27,7 +27,8 @@ public class LocalAS {
   private final List<ServiceNode> controlServices;
   private final List<ServiceNode> discoveryServices;
   private final List<BorderRouter> borderRouters;
-  private final List<String> snapControlAddresses;
+  // The SNAP control service advertised by the endhost API; null if there is none.
+  private final String snapControlAddress;
   private final Map<Integer, BorderRouter> interfaceIDs;
   private final List<Long> localIsdAs;
   private final boolean isCoreAs;
@@ -52,7 +53,7 @@ public class LocalAS {
       List<ServiceNode> controlServices,
       List<ServiceNode> discoveryServices,
       List<BorderRouter> borderRouters,
-      List<String> snapControlAddresses,
+      String snapControlAddress,
       SnapTokenSource snapTokenSource,
       TrcStore trcStore) {
     this.type = type;
@@ -63,7 +64,7 @@ public class LocalAS {
     this.controlServices = controlServices;
     this.discoveryServices = discoveryServices;
     this.borderRouters = borderRouters;
-    this.snapControlAddresses = snapControlAddresses;
+    this.snapControlAddress = snapControlAddress;
     this.interfaceIDs = initInterfaceIDs(borderRouters);
     this.snapTokenSource =
         snapTokenSource != null ? snapTokenSource : SnapTokenSource.ofStatic(null);
@@ -166,8 +167,12 @@ public class LocalAS {
     return Collections.unmodifiableList(borderRouters);
   }
 
-  public List<String> getSnapControlAddresses() {
-    return Collections.unmodifiableList(snapControlAddresses);
+  /**
+   * @return the SNAP control service advertised by the endhost API, or {@code null} if there is
+   *     none
+   */
+  public String getSnapControlAddress() {
+    return snapControlAddress;
   }
 
   public static class BorderRouter {

@@ -180,7 +180,7 @@ class PathTest {
             Collections.emptyList(),
             Collections.emptyList(),
             Collections.emptyList(),
-            Collections.emptyList(),
+            null,
             null,
             null);
     InetAddress dstIP = IPHelper.toInetAddress("191.168.123.123");
@@ -200,7 +200,7 @@ class PathTest {
         List<ServiceNode> controlServices,
         List<ServiceNode> discoveryServices,
         List<BorderRouter> borderRouters,
-        List<String> snapControlAddresses,
+        String snapControlAddress,
         SnapTokenSource snapTokenSource,
         TrcStore trcStore) {
       super(
@@ -212,7 +212,7 @@ class PathTest {
           controlServices,
           discoveryServices,
           borderRouters,
-          snapControlAddresses,
+          snapControlAddress,
           snapTokenSource,
           trcStore);
     }

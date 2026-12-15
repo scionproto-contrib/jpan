@@ -18,9 +18,6 @@ import com.google.protobuf.ByteString;
 import java.io.IOException;
 import java.net.Inet4Address;
 import java.net.InetSocketAddress;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.List;
 import okhttp3.OkHttpClient;
 import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.internal.bootstrap.LocalAS;
@@ -47,42 +44,17 @@ public final class SnapControlClient {
   private final boolean secureEndpoint;
 
   /**
-   * @return clients for the explicitly configured SNAP control service, or else for all that the
-   *     endhost API advertised, in order of preference; empty if there are none.
+   * @return a client for the explicitly configured SNAP control service, or else for the one that
+   *     the endhost API advertised for this AS; {@code null} if there is none.
    */
-  public static List<SnapControlClient> create(LocalAS localAS) {
+  public static SnapControlClient create(LocalAS localAS) {
     if (Config.hasSnapControlPlaneAddress()) {
       String explicit = Config.getSnapControlPlaneAddress();
       LOG.info("Using explicitly defined SNAP control service: {}", explicit);
-      return Collections.singletonList(
-          new SnapControlClient(explicit, localAS.getSnapTokenSource()));
+      return new SnapControlClient(explicit, localAS.getSnapTokenSource());
     }
-    List<SnapControlClient> clients = new ArrayList<>();
-    for (String address : localAS.getSnapControlAddresses()) {
-      clients.add(new SnapControlClient(address, localAS.getSnapTokenSource()));
-    }
-    return clients;
-  }
-
-  /**
-   * Like a list of path services: the first control service that answers is used.
-   *
-   * @param clients the clients, in order of preference
-   * @return the data plane of the first client that returns one, or {@code null} if none does.
-   */
-  public static SnapDataPlane getDataPlane(List<SnapControlClient> clients) {
-    for (SnapControlClient client : clients) {
-      SnapDataPlane dataPlane = client.getDataPlane();
-      if (dataPlane != null) {
-        LOG.info(
-            "SNAP mode enabled: control={} dataplane={} snap_tun_control={}",
-            client.getUrl(),
-            dataPlane.getAddress(),
-            dataPlane.getSnapTunControlAddress());
-        return dataPlane;
-      }
-    }
-    return null;
+    String address = localAS.getSnapControlAddress();
+    return address == null ? null : new SnapControlClient(address, localAS.getSnapTokenSource());
   }
 
   /**
@@ -128,7 +100,14 @@ public final class SnapControlClient {
       if (serverStaticX25519.length != 32) {
         throw new IOException("server static x25519 key must be 32 bytes");
       }
-      return new SnapDataPlane(dpAddress, snapTunControl, serverStaticX25519, tokenSource);
+      SnapDataPlane dataPlane =
+          new SnapDataPlane(dpAddress, snapTunControl, serverStaticX25519, tokenSource);
+      LOG.info(
+          "SNAP mode enabled: control={} dataplane={} snap_tun_control={}",
+          baseUrl,
+          dpAddress,
+          snapTunControl);
+      return dataPlane;
     } catch (IOException | IllegalArgumentException e) {
       LOG.warn("SNAP GetSnapDataPlaneAddress failed: {}", e.toString());
       return null;

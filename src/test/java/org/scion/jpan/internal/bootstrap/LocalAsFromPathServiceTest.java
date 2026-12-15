@@ -88,7 +88,7 @@ class LocalAsFromPathServiceTest {
     LocalAS udpAS = list.get(1);
     assertFalse(udpAS.isSnap());
     assertEquals(Collections.singletonList(UDP_ISD_AS), udpAS.getIsdAses());
-    assertTrue(udpAS.getSnapControlAddresses().isEmpty());
+    assertNull(udpAS.getSnapControlAddress());
   }
 
   @Test
@@ -190,15 +190,11 @@ class LocalAsFromPathServiceTest {
     assertEquals(2, list.size());
     LocalAS snapA = list.get(0);
     assertTrue(snapA.isSnap());
-    assertEquals(
-        Collections.singletonList("https://snap-a.example.com:5001"),
-        snapA.getSnapControlAddresses());
+    assertEquals("https://snap-a.example.com:5001", snapA.getSnapControlAddress());
     assertEquals(Collections.singletonList(SNAP_ISD_AS), snapA.getIsdAses());
     LocalAS snapB = list.get(1);
     assertTrue(snapB.isSnap());
-    assertEquals(
-        Collections.singletonList("https://snap-b.example.com:5001"),
-        snapB.getSnapControlAddresses());
+    assertEquals("https://snap-b.example.com:5001", snapB.getSnapControlAddress());
     assertEquals(Collections.singletonList(secondSnapIsdAs), snapB.getIsdAses());
   }
 
@@ -208,10 +204,7 @@ class LocalAsFromPathServiceTest {
     for (String url : new String[] {"https://endhost.example.com", "http://127.0.0.1:8080"}) {
       List<LocalAS> snaps = createSnaps(url);
       assertEquals(1, snaps.size(), url);
-      assertEquals(
-          Collections.singletonList("https://snap.example.com:5001"),
-          snaps.get(0).getSnapControlAddresses(),
-          url);
+      assertEquals("https://snap.example.com:5001", snaps.get(0).getSnapControlAddress(), url);
     }
   }
 
@@ -249,9 +242,7 @@ class LocalAsFromPathServiceTest {
             null,
             TrcStore.createEmpty());
     assertEquals(1, list.size());
-    assertEquals(
-        Collections.singletonList("https://snap-b.example.com:5001"),
-        list.get(0).getSnapControlAddresses());
+    assertEquals("https://snap-b.example.com:5001", list.get(0).getSnapControlAddress());
   }
 
   @Test

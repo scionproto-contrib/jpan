@@ -42,7 +42,7 @@ public class LocalAsFromDaemon {
         null,
         null,
         readBorderRouterAddresses(daemonService),
-        Collections.emptyList(),
+        null,
         null,
         trcStore);
   }

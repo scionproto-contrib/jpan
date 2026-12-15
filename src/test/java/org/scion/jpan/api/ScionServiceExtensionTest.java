@@ -53,7 +53,7 @@ public class ScionServiceExtensionTest {
           Collections.emptyList(),
           Collections.emptyList(),
           Collections.emptyList(),
-          Collections.emptyList(),
+          null,
           null,
           null);
     }

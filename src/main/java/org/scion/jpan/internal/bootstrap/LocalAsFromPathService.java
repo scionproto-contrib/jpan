@@ -118,7 +118,7 @@ public class LocalAsFromPathService {
               DEFAULT_MTU,
               snList,
               Collections.emptyList(),
-              Collections.singletonList(snap.getAddress()),
+              snap.getAddress(),
               tokenSource,
               trcStore));
     }
@@ -126,8 +126,8 @@ public class LocalAsFromPathService {
   }
 
   /**
-   * A SNAP LocalAS for an explicitly configured SNAP control service. Its control addresses are
-   * empty because SnapControlClient.create() uses the configured address. The ISD-ASes are taken
+   * A SNAP LocalAS for an explicitly configured SNAP control service. Its control address is {@code
+   * null} because SnapControlClient.create() uses the configured address. The ISD-ASes are taken
    * from the UDP underlay.
    *
    * @return the LocalAS, or an empty list if the endhost API advertised no UDP underlay, so the
@@ -154,7 +154,7 @@ public class LocalAsFromPathService {
             DEFAULT_MTU,
             snList,
             Collections.emptyList(),
-            Collections.emptyList(),
+            null,
             tokenSource,
             trcStore));
   }
@@ -175,7 +175,7 @@ public class LocalAsFromPathService {
         mtu,
         snList,
         getBorderRouterList(udp),
-        Collections.emptyList(),
+        null,
         tokenSource,
         trcStore);
   }
@@ -203,7 +203,7 @@ public class LocalAsFromPathService {
       int mtu,
       List<LocalAS.ServiceNode> snList,
       List<LocalAS.BorderRouter> borderRouters,
-      List<String> snapControlAddresses,
+      String snapControlAddress,
       SnapTokenSource tokenSource,
       TrcStore trcStore) {
     return new LocalAS(
@@ -215,7 +215,7 @@ public class LocalAsFromPathService {
         snList,
         Collections.emptyList(),
         borderRouters,
-        snapControlAddresses,
+        snapControlAddress,
         tokenSource,
         trcStore);
   }

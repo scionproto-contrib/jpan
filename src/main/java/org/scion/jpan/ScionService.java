@@ -20,7 +20,6 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.util.*;
-import java.util.stream.Collectors;
 import org.scion.jpan.internal.*;
 import org.scion.jpan.internal.bootstrap.DNSHelper;
 import org.scion.jpan.internal.bootstrap.EndhostApiDiscoveryClient;
@@ -119,17 +118,15 @@ public class ScionService {
         for (LocalAS snapOrUdpAS : localASList) {
           SnapDataPlane snapDataPlane = null;
           if (snapOrUdpAS.isSnap()) {
-            List<SnapControlClient> controlClients = SnapControlClient.create(snapOrUdpAS);
-            snapDataPlane = SnapControlClient.getDataPlane(controlClients);
+            SnapControlClient controlClient = SnapControlClient.create(snapOrUdpAS);
+            snapDataPlane = controlClient == null ? null : controlClient.getDataPlane();
             if (snapDataPlane == null) {
-              String endpoints =
-                  controlClients.isEmpty()
+              String endpoint =
+                  controlClient == null
                       ? "no SNAP control endpoint for " + snapOrUdpAS.getIsdAses()
-                      : controlClients.stream()
-                          .map(SnapControlClient::getUrl)
-                          .collect(Collectors.joining(", "));
-              LOG.info("SNAP data plane unavailable ({}), trying next underlay", endpoints);
-              unavailableSnaps.add(endpoints);
+                      : controlClient.getUrl();
+              LOG.info("SNAP data plane unavailable ({}), trying next underlay", endpoint);
+              unavailableSnaps.add(endpoint);
               continue;
             }
           }
