@@ -31,6 +31,9 @@ public class LocalAsFromPathService {
 
   private static final Logger LOG = LoggerFactory.getLogger(LocalAsFromPathService.class.getName());
 
+  // TODO The endhost API does not advertise an MTU for SNAP.
+  private static final int DEFAULT_MTU = 1200;
+
   private LocalAsFromPathService() {}
 
   /**
@@ -40,38 +43,37 @@ public class LocalAsFromPathService {
    */
   public static List<LocalAS> create(
       String pathService, SnapTokenSource tokenSource, TrcStore trcStore) {
-    List<LocalAS> localASList = new ArrayList<>();
-
     List<LocalAS.ServiceNode> snList = getServiceNodeList(pathService);
     String token = tokenSource == null ? null : tokenSource.getToken();
     QueryResult result = query(snList, pathService, token);
     Underlays.ListUnderlaysResponse u = result.response;
 
+    // The entries are in the order of the underlay modes.
+    List<LocalAS> localASList = new ArrayList<>();
     for (Config.UnderlayMode mode : Config.getUnderlayMode()) {
       switch (mode) {
         case SNAP:
-          if (u.hasSnap()) {
-            localASList.addAll(createSnaps(u.getSnap(), snList, result, tokenSource, trcStore));
-          }
-          if (Config.hasSnapControlPlaneAddress()
-              && localASList.stream().noneMatch(LocalAS::isSnap)) {
+          List<LocalAS> snaps =
+              u.hasSnap()
+                  ? createSnaps(u.getSnap(), snList, result.baseUrl, tokenSource, trcStore)
+                  : Collections.emptyList();
+          if (snaps.isEmpty() && Config.hasSnapControlPlaneAddress()) {
             // The endhost API advertised no (usable) SNAP, but a SNAP control service is configured
             // explicitly: use that one, see SnapControlClient.create().
-            localASList.add(createSnapFromExplicitConfig(u, snList, tokenSource, trcStore));
+            snaps = createSnapFromExplicitConfig(u, snList, tokenSource, trcStore);
           }
+          localASList.addAll(snaps);
           break;
         case UDP:
           if (u.hasUdp()) {
-            localASList.add(createUdp(u, snList, tokenSource, trcStore));
+            localASList.add(createUdp(u.getUdp(), snList, tokenSource, trcStore));
           }
           break;
-        default:
-          throw new UnsupportedOperationException("mode: " + mode);
       }
-
-      // TODO port ranges
-      // TODO get API version
     }
+
+    // TODO port ranges
+    // TODO get API version
 
     if (localASList.isEmpty()) {
       throw new ScionRuntimeException(
@@ -86,81 +88,93 @@ public class LocalAsFromPathService {
    * own, which would then receive the SNAP token and could hand out its own data plane key. An
    * explicitly configured SNAP control address is still used, see {@code
    * SnapControlClient.create()}.
+   *
+   * @param baseUrl the URL of the endhost API that sent the response
+   * @return one SNAP LocalAS per advertised SNAP node that has at least one ISD-AS
    */
   static List<LocalAS> createSnaps(
       Underlays.SnapUnderlay u,
       List<LocalAS.ServiceNode> snList,
-      QueryResult result,
+      String baseUrl,
       SnapTokenSource tokenSource,
       TrcStore trcStore) {
-    List<LocalAS> snaps = new ArrayList<>();
-    for (Underlays.Snap snap : u.getSnapsList()) {
-      LOG.debug(
-          "ListUnderlays snap node: address={} isd_ases={}",
-          snap.getAddress(),
-          snap.getIsdAsesList());
-      snaps.add(createSnap(snap, snList, tokenSource, trcStore));
-    }
-    if (snaps.isEmpty()) {
-      LOG.debug("ListUnderlays snap field present but snap list is empty");
-    } else if (!HttpEndpoint.isSecure(result.baseUrl)) {
-      LOG.warn(
-          "Ignoring SNAP control addresses from insecure (non-https) endhost API {}",
-          result.baseUrl);
+    if (u.getSnapsCount() > 0 && !HttpEndpoint.isSecure(baseUrl)) {
+      LOG.warn("Ignoring SNAP control addresses from insecure (non-https) endhost API {}", baseUrl);
       return Collections.emptyList();
     }
-    return snaps;
-  }
-
-  private static LocalAS createSnap(
-      Underlays.Snap snap,
-      List<LocalAS.ServiceNode> snList,
-      SnapTokenSource tokenSource,
-      TrcStore trcStore) {
-    List<Long> isdAs = snap.getIsdAsesList().stream().distinct().collect(Collectors.toList());
-    if (isdAs.isEmpty()) {
-      if (Config.isUnderlaySnapAllowed()) {
-        LOG.warn("SNAP underlay requested but endhost API advertised no usable SNAP entry");
+    List<LocalAS> snaps = new ArrayList<>();
+    for (Underlays.Snap snap : u.getSnapsList()) {
+      List<Long> isdAs = snap.getIsdAsesList().stream().distinct().collect(Collectors.toList());
+      if (isdAs.isEmpty()) {
+        // Without ISD-AS, no paths could be found for it.
+        LOG.warn("Ignoring SNAP node without ISD-AS: {}", snap.getAddress());
+        continue;
       }
+      LOG.debug("ListUnderlays snap node: address={} isd_ases={}", snap.getAddress(), isdAs);
+      snaps.add(
+          newLocalAS(
+              LocalAS.Type.SNAP,
+              isdAs,
+              DEFAULT_MTU,
+              snList,
+              Collections.emptyList(),
+              Collections.singletonList(snap.getAddress()),
+              tokenSource,
+              trcStore));
     }
-    return new LocalAS(
-        LocalAS.Type.SNAP,
-        isdAs,
-        false, // TODO?
-        1200, // TODO
-        LocalAS.DispatcherPortRange.createAll(), // TODO
-        snList,
-        Collections.emptyList(),
-        Collections.emptyList(),
-        Collections.singletonList(snap.getAddress()),
-        tokenSource,
-        trcStore);
+    return snaps;
   }
 
   /**
    * A SNAP LocalAS for an explicitly configured SNAP control service. Its control addresses are
    * empty because SnapControlClient.create() uses the configured address. The ISD-ASes are taken
-   * from the UDP underlay, if there is one.
+   * from the UDP underlay.
+   *
+   * @return the LocalAS, or an empty list if the endhost API advertised no UDP underlay, so the
+   *     ISD-AS is unknown
    */
-  private static LocalAS createSnapFromExplicitConfig(
+  private static List<LocalAS> createSnapFromExplicitConfig(
       Underlays.ListUnderlaysResponse u,
       List<LocalAS.ServiceNode> snList,
       SnapTokenSource tokenSource,
       TrcStore trcStore) {
+    List<Long> isdAs = u.hasUdp() ? getUdpIsdAsList(u.getUdp()) : Collections.emptyList();
+    if (isdAs.isEmpty()) {
+      LOG.warn("Ignoring explicitly configured SNAP control service: the ISD-AS is unknown");
+      return Collections.emptyList();
+    }
     LOG.info(
         "Endhost API advertised no usable SNAP entry, using explicitly configured SNAP control"
             + " service: {}",
         Config.getSnapControlPlaneAddress());
-    List<Long> isdAs = u.hasUdp() ? getUdpIsdAsList(u.getUdp()) : new ArrayList<>();
-    return new LocalAS(
-        LocalAS.Type.SNAP,
-        isdAs,
-        false, // TODO?
-        1200, // TODO
-        LocalAS.DispatcherPortRange.createAll(), // TODO
+    return Collections.singletonList(
+        newLocalAS(
+            LocalAS.Type.SNAP,
+            isdAs,
+            DEFAULT_MTU,
+            snList,
+            Collections.emptyList(),
+            Collections.emptyList(),
+            tokenSource,
+            trcStore));
+  }
+
+  private static LocalAS createUdp(
+      Underlays.UdpUnderlay udp,
+      List<LocalAS.ServiceNode> snList,
+      SnapTokenSource tokenSource,
+      TrcStore trcStore) {
+    int mtu =
+        udp.getLocalAsesList().stream()
+            .map(Underlays.LocalAs::getMtu)
+            .min(Integer::compareTo)
+            .orElse(DEFAULT_MTU);
+    return newLocalAS(
+        LocalAS.Type.E_API_UDP,
+        getUdpIsdAsList(udp),
+        mtu,
         snList,
-        Collections.emptyList(),
-        Collections.emptyList(),
+        getBorderRouterList(udp),
         Collections.emptyList(),
         tokenSource,
         trcStore);
@@ -183,30 +197,25 @@ public class LocalAsFromPathService {
     return isdAsList;
   }
 
-  private static LocalAS createUdp(
-      Underlays.ListUnderlaysResponse u,
+  private static LocalAS newLocalAS(
+      LocalAS.Type type,
+      List<Long> isdAs,
+      int mtu,
       List<LocalAS.ServiceNode> snList,
+      List<LocalAS.BorderRouter> borderRouters,
+      List<String> snapControlAddresses,
       SnapTokenSource tokenSource,
       TrcStore trcStore) {
-    Underlays.UdpUnderlay udp = u.getUdp();
-    List<Long> isdAsList = getUdpIsdAsList(udp);
-    int mtu =
-        udp.getLocalAsesList().stream()
-            .map(Underlays.LocalAs::getMtu)
-            .min(Integer::compareTo)
-            .orElse(1200); // TODO
-
-    List<LocalAS.BorderRouter> brList = getBorderRouterList(udp);
     return new LocalAS(
-        LocalAS.Type.E_API_UDP,
-        isdAsList,
-        false, // TODO?
-        mtu, // TODO
-        LocalAS.DispatcherPortRange.createAll(), // TODO
+        type,
+        isdAs,
+        false, // TODO isCoreAs
+        mtu,
+        LocalAS.DispatcherPortRange.createAll(), // TODO port ranges
         snList,
         Collections.emptyList(),
-        brList,
-        Collections.emptyList(), // TODO remove "",
+        borderRouters,
+        snapControlAddresses,
         tokenSource,
         trcStore);
   }
@@ -257,7 +266,7 @@ public class LocalAsFromPathService {
         Underlays.ListUnderlaysResponse.newBuilder().mergeFrom(response).build(), baseUrl);
   }
 
-  static final class QueryResult {
+  private static final class QueryResult {
     final Underlays.ListUnderlaysResponse response;
     // The endhost API that sent the response.
     final String baseUrl;

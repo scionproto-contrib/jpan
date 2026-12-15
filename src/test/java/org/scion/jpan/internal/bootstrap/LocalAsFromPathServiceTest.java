@@ -227,11 +227,50 @@ class LocalAsFromPathServiceTest {
     Underlays.ListUnderlaysResponse response =
         Underlays.ListUnderlaysResponse.newBuilder().setSnap(snapUnderlayWithOneNode()).build();
     return LocalAsFromPathService.createSnaps(
-        response.getSnap(),
-        Collections.emptyList(),
-        new LocalAsFromPathService.QueryResult(response, endhostApiUrl),
-        null,
-        TrcStore.createEmpty());
+        response.getSnap(), Collections.emptyList(), endhostApiUrl, null, TrcStore.createEmpty());
+  }
+
+  @Test
+  void createSnaps_snapNodeWithoutIsdAs_isIgnored() {
+    // Without ISD-AS, no paths could be found through it.
+    Underlays.SnapUnderlay snaps =
+        Underlays.SnapUnderlay.newBuilder()
+            .addSnaps(Underlays.Snap.newBuilder().setAddress("https://snap-a.example.com:5001"))
+            .addSnaps(
+                Underlays.Snap.newBuilder()
+                    .setAddress("https://snap-b.example.com:5001")
+                    .addIsdAses(SNAP_ISD_AS))
+            .build();
+    List<LocalAS> list =
+        LocalAsFromPathService.createSnaps(
+            snaps,
+            Collections.emptyList(),
+            "https://endhost.example.com",
+            null,
+            TrcStore.createEmpty());
+    assertEquals(1, list.size());
+    assertEquals(
+        Collections.singletonList("https://snap-b.example.com:5001"),
+        list.get(0).getSnapControlAddresses());
+  }
+
+  @Test
+  void create_snapUdpMode_snapNodeWithoutIsdAs_usesUdpOnly() throws IOException {
+    Underlays.ListUnderlaysResponse response =
+        Underlays.ListUnderlaysResponse.newBuilder()
+            .setUdp(udpUnderlayWithOneRouter())
+            .setSnap(
+                Underlays.SnapUnderlay.newBuilder()
+                    .addSnaps(Underlays.Snap.newBuilder().setAddress("https://snap.example.com")))
+            .build();
+    mock = MockEndhostApi.start(response);
+    System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap;udp");
+
+    List<LocalAS> list = LocalAsFromPathService.create(mock.getUrl(), null, TrcStore.createEmpty());
+
+    assertEquals(1, list.size());
+    assertFalse(list.get(0).isSnap());
+    assertEquals(Collections.singletonList(UDP_ISD_AS), list.get(0).getIsdAses());
   }
 
   @Test

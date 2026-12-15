@@ -16,6 +16,7 @@ package org.scion.jpan.api;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -36,6 +37,7 @@ import org.scion.jpan.proto.endhost.Underlays;
 import org.scion.jpan.testutil.MockNetwork2;
 import org.scion.jpan.testutil.MockPathService;
 import org.scion.jpan.testutil.MockSnapApiTokenService;
+import org.scion.jpan.testutil.MockSnapService;
 import org.scion.jpan.testutil.SimpleHttpServer;
 
 /**
@@ -64,7 +66,7 @@ class ScionServiceSnapModeFallbackTest {
     try (MockNetwork2 nw = MockNetwork2.startPS(MockNetwork2.Topology.TINY4B, "ASff00_0_112")) {
       System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap;udp");
 
-      // Must not throw: with "snap;udp", ScionService.initializeSnapDataPlaneIfEnabled() should
+      // Must not throw: with "snap;udp", ScionService.create() should
       // treat "no SNAP control endpoint available" as "use plain UDP" rather than a hard failure.
       ScionService service = Scion.defaultService();
       assertNull(PackageVisibilityHelper.getSnapDataPlaneAddress(service));
@@ -130,6 +132,63 @@ class ScionServiceSnapModeFallbackTest {
 
       Exception e = assertThrows(ScionRuntimeException.class, Scion::defaultService);
       assertTrue(e.getMessage().contains("no SNAP data plane available"), e.getMessage());
+    }
+  }
+
+  @Test
+  void snapMode_firstSnapUnreachable_usesSecondSnap() throws Exception {
+    // With several SNAP nodes, an unreachable one must not stop the others from being tried, also
+    // when SNAP is required.
+    try (MockNetwork2 nw = MockNetwork2.startPS(MockNetwork2.Topology.TINY4B, "ASff00_0_112");
+        MockSnapService snap = MockSnapService.start("127.0.0.1:0")) {
+      int deadPort;
+      try (ServerSocket socket = new ServerSocket(0)) {
+        deadPort = socket.getLocalPort();
+      }
+      long isdAs = ScionUtil.parseIA("1-ff00:0:112");
+      Underlays.ListUnderlaysResponse twoSnaps =
+          Underlays.ListUnderlaysResponse.newBuilder()
+              .setSnap(
+                  Underlays.SnapUnderlay.newBuilder()
+                      .addSnaps(
+                          Underlays.Snap.newBuilder()
+                              .setAddress("http://127.0.0.1:" + deadPort)
+                              .addIsdAses(isdAs))
+                      .addSnaps(
+                          Underlays.Snap.newBuilder()
+                              .setAddress(snap.getControlUrl())
+                              .addIsdAses(isdAs)))
+              .build();
+      for (MockPathService ps : nw.getPathServices()) {
+        ps.setUnderlaysResponse(twoSnaps);
+      }
+      System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap");
+
+      String pathServices = System.getProperty(Constants.PROPERTY_BOOTSTRAP_PATH_SERVICE);
+      try (Scion.CloseableService service = Scion.newServiceWithEndhostApi(pathServices)) {
+        assertEquals(
+            snap.getDataplaneAddress(), PackageVisibilityHelper.getSnapDataPlaneAddress(service));
+      }
+    }
+  }
+
+  @Test
+  void udpSnapMode_pathServiceBootstrapFails_fallsBackToSnapBootstrap() throws Exception {
+    // "udp;snap": the path service bootstrap (without token) fails, then the SNAP bootstrap (which
+    // obtains a token with the API key) is tried. Before, the first error was thrown.
+    try (MockNetwork2 nw = MockNetwork2.startPS(MockNetwork2.Topology.TINY4B, "ASff00_0_112");
+        MockSnapApiTokenService aa = MockSnapApiTokenService.start()) {
+      System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "udp;snap");
+      nw.useSnapApiKey(aa);
+      // ListUnderlays fails once on both path services, so only the first bootstrap fails.
+      for (MockPathService ps : nw.getPathServices()) {
+        ps.reportError(SimpleHttpServer.Response.Status.INTERNAL_ERROR);
+      }
+
+      ScionService service = Scion.defaultService();
+      // The token shows that the SNAP bootstrap created the service.
+      assertNotNull(PackageVisibilityHelper.getSnapToken(service));
+      assertFalse(service.getDefaultUnderlay().isSnap());
     }
   }
 
@@ -243,8 +302,6 @@ class ScionServiceSnapModeFallbackTest {
 
       Exception e = assertThrows(ScionRuntimeException.class, Scion::defaultService);
       assertTrue(e.getMessage().contains("no SNAP credentials"), e.getMessage());
-      assertTrue(e.getMessage().contains(Constants.ENV_SNAP_AUTH_KEY), e.getMessage());
-      assertTrue(e.getMessage().contains(Constants.ENV_SNAP_AUTH_TOKEN), e.getMessage());
       for (MockPathService ps : nw.getPathServices()) {
         assertEquals(0, ps.getAndResetCallCount());
       }

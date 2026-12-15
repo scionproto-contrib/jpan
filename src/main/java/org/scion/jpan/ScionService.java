@@ -113,16 +113,25 @@ public class ScionService {
           tokenSource = isEmpty(token) ? null : SnapTokenSource.ofStatic(token);
         }
         List<LocalAS> localASList = ScionBootstrapper.fromPathService(addressOrHost, tokenSource);
-        // The entries are in order of preference. If SNAP is the only underlay
-        // mode, a SNAP entry without data plane throws. Otherwise (UDP is also allowed), such an
-        // entry is skipped and the next one is tried.
+        // The entries are in order of preference. A SNAP entry without data plane is skipped, the
+        // next one is tried.
+        List<String> unavailableSnaps = new ArrayList<>();
         for (LocalAS snapOrUdpAS : localASList) {
-          SnapDataPlane snapDataPlane = initializeSnapDataPlaneIfEnabled(snapOrUdpAS);
-          if (snapOrUdpAS.isSnap() && snapDataPlane == null) {
-            LOG.info(
-                "SNAP data plane unavailable for {}, trying next underlay",
-                snapOrUdpAS.getIsdAses());
-            continue;
+          SnapDataPlane snapDataPlane = null;
+          if (snapOrUdpAS.isSnap()) {
+            List<SnapControlClient> controlClients = SnapControlClient.create(snapOrUdpAS);
+            snapDataPlane = SnapControlClient.getDataPlane(controlClients);
+            if (snapDataPlane == null) {
+              String endpoints =
+                  controlClients.isEmpty()
+                      ? "no SNAP control endpoint for " + snapOrUdpAS.getIsdAses()
+                      : controlClients.stream()
+                          .map(SnapControlClient::getUrl)
+                          .collect(Collectors.joining(", "));
+              LOG.info("SNAP data plane unavailable ({}), trying next underlay", endpoints);
+              unavailableSnaps.add(endpoints);
+              continue;
+            }
           }
           try {
             PathServiceRpc pathService = PathServiceRpc.create(snapOrUdpAS);
@@ -141,9 +150,14 @@ public class ScionService {
             throw e;
           }
         }
+        // Only SNAP entries were advertised (or allowed), and none of them is available.
         throw new ScionRuntimeException(
-            "No usable underlay: no SNAP data plane available and no UDP underlay advertised by "
-                + addressOrHost);
+            "No usable underlay from "
+                + addressOrHost
+                + ": no SNAP data plane available ("
+                + String.join("; ", unavailableSnaps)
+                + ")"
+                + (Config.isUnderlayUdpAllowed() ? " and no UDP underlay advertised" : ""));
       case BOOTSTRAP_VIA_DNS:
         LOG.info("Bootstrapping control service via DNS: {}", addressOrHost);
         localAS = checkStartShim(ScionBootstrapper.fromDns(addressOrHost));
@@ -185,30 +199,6 @@ public class ScionService {
     synchronized (LOCK) {
       defaultService = newDefaultService;
     }
-  }
-
-  private static SnapDataPlane initializeSnapDataPlaneIfEnabled(LocalAS localAS) {
-    if (!Config.isUnderlaySnapAllowed() || !localAS.isSnap()) {
-      return null;
-    }
-    boolean isSnapRequired = Config.isUnderlaySnapOnly();
-    // This just creates configuration classes. ANd a factory method for creating data planes.
-    List<SnapControlClient> controlClients = SnapControlClient.create(localAS);
-    if (controlClients.isEmpty()) {
-      if (isSnapRequired) {
-        throw new ScionRuntimeException("No SNAP control endpoint is available");
-      }
-      return null;
-    }
-    SnapDataPlane dataPlane = SnapControlClient.getDataPlane(controlClients);
-    if (dataPlane == null && isSnapRequired) {
-      throw new ScionRuntimeException(
-          "SNAP is required, but the SNAP data plane address could not be retrieved from "
-              + controlClients.stream()
-                  .map(SnapControlClient::getUrl)
-                  .collect(Collectors.toList()));
-    }
-    return dataPlane;
   }
 
   /**
@@ -260,36 +250,47 @@ public class ScionService {
       return create(fileName, Mode.BOOTSTRAP_TOPO_FILE, builder);
     }
 
-    for (Config.UnderlayMode mode : Config.getUnderlayMode()) {
-      switch (mode) {
+    List<Config.UnderlayMode> modes = Config.getUnderlayMode();
+    for (int i = 0; i < modes.size(); i++) {
+      boolean isLastMode = i == modes.size() - 1;
+      switch (modes.get(i)) {
         case SNAP:
           validateSnapAuthConfig();
+          T service = null;
           try {
-            T service = serviceFromSnapAuth(builder);
-            if (service == null && Config.isUnderlaySnapOnly()) {
-              // Without SNAP credentials the other bootstrap methods cannot provide SNAP either.
-              throw new ScionRuntimeException(
-                  "SNAP is required ("
-                      + Constants.ENV_UNDERLAY_MODE
-                      + "=snap), but no SNAP credentials are configured: set an API key and an"
-                      + " authentication service, or a token together with an endhost API "
-                      + " or an endhost API discovery service.");
-            }
-            if (service != null) {
-              return service;
-            }
+            service = serviceFromSnapAuth(builder);
           } catch (RuntimeException e) {
             if (Config.isUnderlaySnapOnly()) {
               throw e;
             }
-            // SNAP if available, otherwise UDP.
             LOG.warn("SNAP bootstrap failed, trying other bootstrap methods: {}", e.toString());
+          }
+          if (service != null) {
+            return service;
+          }
+          if (Config.isUnderlaySnapOnly()) {
+            // Without SNAP credentials the other bootstrap methods cannot provide SNAP either.
+            throw new ScionRuntimeException(
+                "SNAP is required ("
+                    + ENV_UNDERLAY_MODE
+                    + "=snap), but no SNAP credentials are configured: set an API key and an"
+                    + " authentication service, or a token together with an endhost API or an"
+                    + " endhost API discovery service.");
           }
           break;
         case UDP:
           String pathService = Config.getPathService();
           if (pathService != null) {
-            return create(pathService, Mode.BOOTSTRAP_PATH_SERVICE, builder);
+            try {
+              return create(pathService, Mode.BOOTSTRAP_PATH_SERVICE, builder);
+            } catch (RuntimeException e) {
+              if (isLastMode) {
+                throw e;
+              }
+              // E.g. the endhost API requires a token, which only the SNAP bootstrap obtains.
+              LOG.warn(
+                  "Path service bootstrap failed, trying next underlay mode: {}", e.toString());
+            }
           }
           break;
       }
@@ -667,13 +668,13 @@ public class ScionService {
     if (pathService != null) {
       // query path service (new endhost API)
       list = new ArrayList<>();
-      for (Long srcIsdAs : getLocalIsdAsList()) {
+      for (Long srcIsdAs : localAS.getIsdAses()) {
         list.addAll(getPathList(srcIsdAs, dstIsdAs, localAS));
       }
     } else {
       // query daemon or control service
       // TODO implement multi-ISD capability
-      list = getPathList(getLocalIsdAs(), dstIsdAs, localAS);
+      list = getPathList(localAS.getIsdAs(), dstIsdAs, localAS);
     }
     return list;
   }
