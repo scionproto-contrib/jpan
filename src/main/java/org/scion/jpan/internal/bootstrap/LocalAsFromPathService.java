@@ -288,24 +288,38 @@ public class LocalAsFromPathService {
 
   private static QueryResult query(String apiAddress, String apiAuthToken) throws IOException {
     String baseUrl = HttpEndpoint.normalizeBaseUrl(apiAddress, "http");
-    byte[] response =
-        ProtoHttp.post(
+    ProtoHttp.ProtoResponse response =
+        ProtoHttp.postWithHeaders(
             ProtoHttp.newClient(),
             baseUrl + "/scion.endhost.v1.UnderlayService/ListUnderlays",
             Underlays.ListUnderlaysRequest.getDefaultInstance().toByteArray(),
             ProtoHttp.tokenIfSecure(baseUrl, apiAuthToken));
+    EndhostApiVersion version =
+        EndhostApiVersion.parse(1, response.getHeader(EndhostApiVersion.HEADER));
+    String serverVersion = response.getHeader(EndhostApiVersion.SERVER_VERSION_HEADER);
+    LOG.info(
+        "Endhost API at {}: API version {}, server version {}",
+        baseUrl,
+        version,
+        serverVersion == null ? "unknown" : serverVersion);
     return new QueryResult(
-        Underlays.ListUnderlaysResponse.newBuilder().mergeFrom(response).build(), baseUrl);
+        Underlays.ListUnderlaysResponse.newBuilder().mergeFrom(response.getBody()).build(),
+        baseUrl,
+        version);
   }
 
   private static final class QueryResult {
     final Underlays.ListUnderlaysResponse response;
     // The endhost API that sent the response.
     final String baseUrl;
+    // The API version that the endhost API reported.
+    final EndhostApiVersion version;
 
-    QueryResult(Underlays.ListUnderlaysResponse response, String baseUrl) {
+    QueryResult(
+        Underlays.ListUnderlaysResponse response, String baseUrl, EndhostApiVersion version) {
       this.response = response;
       this.baseUrl = baseUrl;
+      this.version = version;
     }
   }
 }

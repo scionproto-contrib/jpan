@@ -173,6 +173,7 @@ TODO
 
 - TODO Endhost API version marker: Endhost-API-Version
 - TODO What is up with path-services not being listed in SNAP discovery service
+- Handle MTU and LocalPorts in new Endhost API
 
 JPAN bug found along the way:
 - Source port 0: ScionHeaderParser.validateUDP drops packets with UDP source port 0. scionproto sends the SVC request to port 0 and the CS swaps the ports in its reply, so I send the request to port 30252 instead.
@@ -196,6 +197,12 @@ TODO Snap
        - Enforce the BRs use the same IP/port for send/receive
 
 ## [Unreleased]
+
+### Added
+
+- Support for Endhost API version header.
+  [#358](https://github.com/scionproto-contrib/jpan/pull/358)
+
 
 ### Changed
 

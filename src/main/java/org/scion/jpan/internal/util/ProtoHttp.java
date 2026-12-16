@@ -18,6 +18,7 @@ import java.io.IOException;
 import java.util.concurrent.TimeUnit;
 import okhttp3.ConnectionPool;
 import okhttp3.Dispatcher;
+import okhttp3.Headers;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.RequestBody;
@@ -77,6 +78,22 @@ public final class ProtoHttp {
    */
   public static byte[] post(OkHttpClient client, String url, byte[] request, String bearerToken)
       throws IOException {
+    return postWithHeaders(client, url, request, bearerToken).getBody();
+  }
+
+  /**
+   * Like {@link #post(OkHttpClient, String, byte[], String)}, but also returns the response
+   * headers, e.g. the endhost API version.
+   *
+   * @param client the client, e.g. from {@link #newClient()}
+   * @param url the full URL of the RPC
+   * @param request the serialized request
+   * @param bearerToken the token for the "Authorization" header; omitted if {@code null} or empty
+   * @return the serialized response and the response headers
+   * @throws IOException if the request failed or the response code is not 2xx
+   */
+  public static ProtoResponse postWithHeaders(
+      OkHttpClient client, String url, byte[] request, String bearerToken) throws IOException {
     Request.Builder builder =
         new Request.Builder()
             .url(url)
@@ -90,7 +107,30 @@ public final class ProtoHttp {
       if (!response.isSuccessful() || body == null) {
         throw new HttpStatusException(response.code(), response.message());
       }
-      return body.bytes();
+      return new ProtoResponse(body.bytes(), response.headers());
+    }
+  }
+
+  /** The body and the headers of a successful response. */
+  public static final class ProtoResponse {
+    private final byte[] body;
+    private final Headers headers;
+
+    ProtoResponse(byte[] body, Headers headers) {
+      this.body = body;
+      this.headers = headers;
+    }
+
+    public byte[] getBody() {
+      return body;
+    }
+
+    /**
+     * @param name the header name, case-insensitive
+     * @return the last value of the header, or {@code null} if the response does not have it
+     */
+    public String getHeader(String name) {
+      return headers.get(name);
     }
   }
 
