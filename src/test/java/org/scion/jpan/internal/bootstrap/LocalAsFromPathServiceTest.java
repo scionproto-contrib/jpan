@@ -23,6 +23,7 @@ import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.scion.jpan.Constants;
+import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.ScionUtil;
 import org.scion.jpan.proto.endhost.Underlays;
 import org.scion.jpan.testutil.SimpleHttpServer;
@@ -140,6 +141,50 @@ class LocalAsFromPathServiceTest {
     LocalAS localAS = LocalAsFromPathService.create(candidates, TrcStore.createEmpty()).get(0);
 
     assertEquals(Collections.singletonList(UDP_ISD_AS), localAS.getIsdAses());
+  }
+
+  @Test
+  void create_emptyUdpField_isNotUsable() throws IOException {
+    // An empty "udp" field (no routers) is not a usable UDP underlay.
+    Underlays.ListUnderlaysResponse response =
+        Underlays.ListUnderlaysResponse.newBuilder()
+            .setUdp(Underlays.UdpUnderlay.newBuilder().build())
+            .setSnap(snapUnderlayWithOneNode())
+            .build();
+    mock = MockEndhostApi.start(response);
+    String url = mock.getUrl();
+    TrcStore trcStore = TrcStore.createEmpty();
+
+    System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "udp");
+    assertThrows(ScionRuntimeException.class, () -> LocalAsFromPathService.create(url, trcStore));
+
+    System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "auto");
+    List<LocalAS> list = LocalAsFromPathService.create(url, trcStore);
+    assertEquals(1, list.size());
+    assertTrue(list.get(0).isSnap());
+  }
+
+  @Test
+  void createSnaps_insecureEndhostApi() {
+    // SNAP addresses from a plain http, non-loopback endhost API are ignored; if SNAP is
+    // required, that is reported with a hint.
+    String url = "http://192.0.2.1:8080";
+    TrcStore trcStore = TrcStore.createEmpty();
+    List<LocalAS.ServiceNode> snList = Collections.emptyList();
+
+    System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "auto");
+    assertTrue(
+        LocalAsFromPathService.createSnaps(snapUnderlayWithOneNode(), snList, url, null, trcStore)
+            .isEmpty());
+
+    System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap");
+    Exception e =
+        assertThrows(
+            ScionRuntimeException.class,
+            () ->
+                LocalAsFromPathService.createSnaps(
+                    snapUnderlayWithOneNode(), snList, url, null, trcStore));
+    assertTrue(e.getMessage().contains("https"), e.getMessage());
   }
 
   private static Underlays.UdpUnderlay udpUnderlayWithOneRouter() {

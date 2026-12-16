@@ -350,8 +350,8 @@ or specifying a local topology file or a topology server address.
 The requestMethod `Scion.defaultService()` (internally called by `ScionDatagramChannel.open()`) will 
 attempt to get network information in the following order until it succeeds:
 - For debugging: Check for local topology file (if file name is provided)
-- Check for endhost API (path service): if an address is provided or, with SNAP credentials, via
-  discovery, see [SNAP](#snap----warning-support-is-experimental-api-is-not-stable).
+- Check for endhost API (path service): if an address is provided or, in `snap`/`auto` mode with
+  SNAP credentials, via discovery, see [SNAP](#snap----warning-support-is-experimental-api-is-not-stable).
 - For debugging: Check for bootstrap server address (if address is provided)
 - For debugging: Check for DNS records in non-default DNS server (if DNS server name is provided)
 - Check for daemon

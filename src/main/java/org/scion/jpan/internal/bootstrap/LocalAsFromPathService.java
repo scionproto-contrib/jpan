@@ -17,6 +17,7 @@ package org.scion.jpan.internal.bootstrap;
 import java.io.IOException;
 import java.util.*;
 import java.util.stream.Collectors;
+import org.scion.jpan.Constants;
 import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.internal.snap.SnapTokenSource;
 import org.scion.jpan.internal.util.Config;
@@ -71,7 +72,7 @@ public class LocalAsFromPathService {
                   : createSnaps(u.getSnap(), snList, result.baseUrl, tokenSource, trcStore));
           break;
         case UDP:
-          if (u.hasUdp()) {
+          if (hasUdpRouters(u)) {
             localASList.add(createUdp(u.getUdp(), snList, udpTokenSource, trcStore));
           }
           break;
@@ -97,6 +98,7 @@ public class LocalAsFromPathService {
    * SNAP token.
    *
    * @return one SNAP LocalAS per advertised SNAP node that has an ISD-AS
+   * @throws ScionRuntimeException if the addresses are ignored, but SNAP is required
    */
   static List<LocalAS> createSnaps(
       Underlays.SnapUnderlay u,
@@ -105,6 +107,17 @@ public class LocalAsFromPathService {
       SnapTokenSource tokenSource,
       TrcStore trcStore) {
     if (u.getSnapsCount() > 0 && !HttpEndpoint.isSecure(baseUrl)) {
+      if (Config.isUnderlaySnapOnly()) {
+        throw new ScionRuntimeException(
+            "SNAP is required, but the SNAP control addresses of the endhost API "
+                + baseUrl
+                + " are ignored because it does not use https. Use an https endhost API or set the"
+                + " SNAP control service explicitly ("
+                + Constants.ENV_SNAP_CONTROL_PLANE
+                + " / "
+                + Constants.PROPERTY_SNAP_CONTROL_PLANE
+                + ").");
+      }
       LOG.warn("Ignoring SNAP control addresses from insecure (non-https) endhost API {}", baseUrl);
       return Collections.emptyList();
     }
@@ -146,7 +159,8 @@ public class LocalAsFromPathService {
             .map(snap -> snap.getIsdAsesList().stream().distinct().collect(Collectors.toList()))
             .filter(list -> !list.isEmpty())
             .findFirst()
-            .orElseGet(() -> u.hasUdp() ? getUdpIsdAsList(u.getUdp()) : Collections.emptyList());
+            .orElseGet(
+                () -> hasUdpRouters(u) ? getUdpIsdAsList(u.getUdp()) : Collections.emptyList());
     if (isdAs.isEmpty()) {
       LOG.warn("Ignoring explicitly configured SNAP control service {}: ISD-AS unknown", address);
       return Collections.emptyList();
@@ -183,6 +197,11 @@ public class LocalAsFromPathService {
         null,
         tokenSource,
         trcStore);
+  }
+
+  /** A UDP underlay without routers cannot be used, e.g. an empty "udp" field. */
+  private static boolean hasUdpRouters(Underlays.ListUnderlaysResponse u) {
+    return u.hasUdp() && u.getUdp().getRoutersCount() > 0;
   }
 
   private static List<Long> getUdpIsdAsList(Underlays.UdpUnderlay udp) {
