@@ -23,6 +23,7 @@ import java.nio.file.Paths;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.scion.jpan.*;
 import org.scion.jpan.demo.inspector.ScionPacketInspector;
 import org.scion.jpan.internal.util.IPHelper;
@@ -35,6 +36,9 @@ import org.scion.jpan.testutil.MockDatagramChannel;
 import org.scion.jpan.testutil.MockNetwork;
 import org.scion.jpan.testutil.MockNetwork2;
 
+// Several tests use a MockDatagramChannel that returns the same packet on every receive(). If the
+// channel drops that packet, receive() loops forever; the timeout turns that into a failure.
+@Timeout(2)
 class DatagramChannelApiServerTest {
 
   @AfterEach
@@ -256,6 +260,10 @@ class DatagramChannelApiServerTest {
     InetSocketAddress scionSrc = new InetSocketAddress(scionSrcIP, scionSrcPort);
 
     spi.getPathHeaderScion().read(ByteBuffer.wrap(path.getRawPath()));
+    // The packet has the path 112 -> 210, so it travels from 112 to 210. The receiver looks up
+    // the first hop of the response path by the packet's destination ISD-AS and interface ID.
+    spi.getScionHeader().setSrcIA(path.getLocalIsdAs());
+    spi.getScionHeader().setDstIA(path.getRemoteIsdAs());
 
     MockDatagramChannel mdc = MockDatagramChannel.open();
     mdc.setReceiveCallback(

@@ -43,7 +43,7 @@ public class RequestPath extends Path {
       firstHop = new InetSocketAddress(dstIP, dstPort);
     } else {
       int interfaceId = (int) metadata.getInterfaces().get(0).getId();
-      firstHop = localAS.getBorderRouterAddress(interfaceId);
+      firstHop = localAS.getBorderRouterAddress(metadata.getSrcIdsAs(), interfaceId);
       if (firstHop == null) {
         throw new ScionRuntimeException("No router found with interface ID " + interfaceId);
       }

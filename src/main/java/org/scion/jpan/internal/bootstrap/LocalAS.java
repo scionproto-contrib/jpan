@@ -26,10 +26,10 @@ public class LocalAS {
   private final Type type;
   private final List<ServiceNode> controlServices;
   private final List<ServiceNode> discoveryServices;
-  private final List<BorderRouter> borderRouters;
+  private final List<BorderRouter> borderRoutersList;
   // The SNAP control service; null if there is none.
   private final String snapControlAddress;
-  private final Map<Integer, BorderRouter> interfaceIDs;
+  private final Map<Long, Map<Integer, BorderRouter>> borderRoutersMap;
   private final List<Long> localIsdAs;
   private final boolean isCoreAs;
   private final int localMtu;
@@ -63,23 +63,29 @@ public class LocalAS {
     this.portRange = portRange;
     this.controlServices = controlServices;
     this.discoveryServices = discoveryServices;
-    this.borderRouters = borderRouters;
+    this.borderRoutersList = borderRouters;
     this.snapControlAddress = snapControlAddress;
-    this.interfaceIDs = initInterfaceIDs(borderRouters);
+    this.borderRoutersMap = initInterfaceIDs(borderRouters);
     this.snapTokenSource =
         snapTokenSource != null ? snapTokenSource : SnapTokenSource.ofStatic(null);
     this.trcStore = trcStore;
   }
 
-  private static Map<Integer, LocalAS.BorderRouter> initInterfaceIDs(
+  private static Map<Long, Map<Integer, LocalAS.BorderRouter>> initInterfaceIDs(
       List<LocalAS.BorderRouter> borderRouters) {
-    Map<Integer, LocalAS.BorderRouter> interfaceIDs = new HashMap<>();
+    Map<Long, Map<Integer, LocalAS.BorderRouter>> brMap = new HashMap<>();
     for (LocalAS.BorderRouter br : borderRouters) {
       for (Integer brIfId : br.getInterfaces()) {
-        interfaceIDs.put(brIfId, br);
+        brMap.compute(br.isdAs, (isdAs, map) -> {
+          if (map == null) {
+            map = new HashMap<>();
+          }
+          map.put(brIfId, br);
+          return map;
+        });
       }
     }
-    return interfaceIDs;
+    return brMap;
   }
 
   public String getControlServerAddress() {
@@ -118,8 +124,9 @@ public class LocalAS {
    * @param interfaceId border router interface ID
    * @return The address of the border router or 'null' if the br ID is not found.
    */
-  public InetSocketAddress getBorderRouterAddress(int interfaceId) {
-    BorderRouter br = interfaceIDs.get(interfaceId);
+  public InetSocketAddress getBorderRouterAddress(long isdAs, int interfaceId) {
+    Map<Integer, BorderRouter> map = borderRoutersMap.getOrDefault(isdAs, Collections.emptyMap());
+    BorderRouter br = map.get(interfaceId);
     return br == null ? null : br.internalAddress;
   }
 
@@ -172,7 +179,7 @@ public class LocalAS {
   }
 
   public List<BorderRouter> getBorderRouters() {
-    return Collections.unmodifiableList(borderRouters);
+    return Collections.unmodifiableList(borderRoutersList);
   }
 
   /**
@@ -184,10 +191,12 @@ public class LocalAS {
 
   public static class BorderRouter {
     private final InetSocketAddress internalAddress;
+    private final long isdAs;
     private final List<Integer> interfaces = new ArrayList<>();
 
-    BorderRouter(String addr) {
+    BorderRouter(String addr, long isdAs) {
       this.internalAddress = IPHelper.toInetSocketAddress(addr);
+      this.isdAs = isdAs;
     }
 
     public InetSocketAddress getInternalAddress() {

@@ -126,7 +126,8 @@ public final class UdpUnderlay implements Underlay {
       // If we don't have a path (local AS) we need to use the underlay IP address.
       if (pathPos > 0) {
         int interfaceId = PathRawParserLight.extractLastInterfaceID(buffer, pathPos);
-        return localAS.getBorderRouterAddress(interfaceId);
+        long isdAs = ScionHeaderParser.extractDestinationIsdAs(buffer);
+        return localAS.getBorderRouterAddress(isdAs, interfaceId);
       }
     }
     // With path length == 0 or without ScionService we just use the IP source address.

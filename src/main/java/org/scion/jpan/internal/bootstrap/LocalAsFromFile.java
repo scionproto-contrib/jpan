@@ -46,7 +46,7 @@ public class LocalAsFromFile {
         JsonObject br = e.getValue().getAsJsonObject();
         String addr = safeGet(br, "internal_addr").getAsString();
         JsonObject ints = safeGet(br, "interfaces").getAsJsonObject();
-        LocalAS.BorderRouter localBr = new LocalAS.BorderRouter(addr);
+        LocalAS.BorderRouter localBr = new LocalAS.BorderRouter(addr, localIsdAs);
         for (Map.Entry<String, JsonElement> ifEntry : ints.entrySet()) {
           JsonObject ife = ifEntry.getValue().getAsJsonObject();
           JsonObject underlay = ife.getAsJsonObject("underlay");

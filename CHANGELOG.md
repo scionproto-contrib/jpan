@@ -172,7 +172,6 @@ TODO
 ## 0.9.0 - WIP
 
 - TODO Endhost API version marker: Endhost-API-Version
-- TODO Distinguish border routers by ISD (non-unique interface IDs)
 - TODO What is up with path-services not being listed in SNAP discovery service
 
 JPAN bug found along the way:
@@ -205,6 +204,8 @@ TODO Snap
 - Support multi-underlay configs from Endhost API.
   [#356](https://github.com/scionproto-contrib/jpan/pull/356)
   - **BREAKING CHANGE**: `ScionService.Builder.localAs()` was renamed to `addLocalAs()`.
+- Support multiple local ISD/AS with non-unique BR interface IDs.
+  [#357](https://github.com/scionproto-contrib/jpan/pull/357)
 
 ### Fixed
 

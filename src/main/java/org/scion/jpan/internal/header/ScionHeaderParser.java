@@ -22,6 +22,8 @@ import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.Scmp;
 import org.scion.jpan.internal.util.ByteUtil;
 
+import static org.scion.jpan.internal.util.ByteUtil.readBoolean;
+
 /** Utility methods for reading and writing the Common Header and Address Header. */
 public class ScionHeaderParser {
 
@@ -143,6 +145,10 @@ public class ScionHeaderParser {
   public static HeaderConstants.HdrTypes extractNextHeader(ByteBuffer data) {
     int nextHeader = ByteUtil.toUnsigned(data.get(data.position() + 4));
     return HeaderConstants.HdrTypes.parse(nextHeader);
+  }
+
+  public static long extractDestinationIsdAs(ByteBuffer data) {
+    return data.getLong(12);
   }
 
   /**

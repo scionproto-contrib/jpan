@@ -41,7 +41,7 @@ public class LocalAsFromDaemon {
         readLocalPortRange(daemonService),
         null,
         null,
-        readBorderRouterAddresses(daemonService),
+        readBorderRouterAddresses(daemonService, as.getIsdAs()),
         null,
         null,
         trcStore);
@@ -61,11 +61,12 @@ public class LocalAsFromDaemon {
   }
 
   private static List<LocalAS.BorderRouter> readBorderRouterAddresses(
-      DaemonServiceGrpc daemonService) {
+      DaemonServiceGrpc daemonService, long isdAs) {
     Map<String, LocalAS.BorderRouter> routers = new HashMap<>();
     for (Map.Entry<Long, Daemon.Interface> e : readInterfaces(daemonService).entrySet()) {
       String addr = e.getValue().getAddress().getAddress();
-      LocalAS.BorderRouter br = routers.computeIfAbsent(addr, LocalAS.BorderRouter::new);
+      LocalAS.BorderRouter br =
+          routers.computeIfAbsent(addr, a -> new LocalAS.BorderRouter(a, isdAs));
       int id = (int) (long) e.getKey();
       br.addInterface(id);
     }

@@ -256,7 +256,7 @@ public class LocalAsFromPathService {
   private static List<LocalAS.BorderRouter> getBorderRouterList(Underlays.UdpUnderlay u) {
     List<LocalAS.BorderRouter> list = new ArrayList<>();
     for (Underlays.Router r : u.getRoutersList()) {
-      LocalAS.BorderRouter br = new LocalAS.BorderRouter(r.getAddress());
+      LocalAS.BorderRouter br = new LocalAS.BorderRouter(r.getAddress(), r.getIsdAs());
       for (Integer i : r.getInterfacesList()) {
         br.addInterface(i);
       }
