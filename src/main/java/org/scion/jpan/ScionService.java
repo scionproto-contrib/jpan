@@ -324,7 +324,7 @@ public class ScionService {
   /**
    * Bootstraps via an endhost API, with the underlay modes in the configured order. The endhost API
    * is configured explicitly or, with SNAP credentials, discovered. With an API key, the SNAP token
-   * is obtained from the auth service first.
+   * is obtained from the auth service, after UDP was tried without it if UDP comes first.
    *
    * @return the service, or {@code null} to try the other bootstrap methods
    */
@@ -333,7 +333,7 @@ public class ScionService {
     boolean isSnapAllowed = modes.contains(Config.UnderlayMode.SNAP);
     boolean isSnapOnly = Config.isUnderlaySnapOnly();
     String pathServices = Config.getPathService();
-    boolean isExplicit = !isEmpty(pathServices);
+    boolean hasConfiguredPathService = !isEmpty(pathServices);
     String authKey = Config.getSnapAuthKey();
     String authService = Config.getSnapAuthenticationService();
     boolean hasToken = !isEmpty(getExplicitSnapToken(builder));
@@ -351,7 +351,7 @@ public class ScionService {
     }
 
     boolean needsAuthService = isSnapAllowed && !hasToken && authKey != null;
-    if (needsAuthService && isExplicit && modes.get(0) == Config.UnderlayMode.UDP) {
+    if (needsAuthService && hasConfiguredPathService && modes.get(0) == Config.UnderlayMode.UDP) {
       // UDP is preferred and must not depend on the auth service: try UDP without token first.
       try {
         return createFromEndhostApi(
@@ -361,8 +361,9 @@ public class ScionService {
       }
     }
 
-    // Tokens obtained with the API key expire, they are renewed by the token source. The token
-    // source ends up in LocalAS, which closes it with this service, see close().
+    // Tokens obtained with the API key expire, they are renewed by the token source. With SNAP, the
+    // token source ends up in LocalAS, which closes it with this service, see close(); with UDP,
+    // createFromEndhostApi() closes it.
     SnapTokenSource tokenSource = null;
     String discoveryFromAuthService = null;
     if (needsAuthService) {
@@ -379,7 +380,7 @@ public class ScionService {
     }
 
     try {
-      if (!isExplicit && isSnapAllowed && (hasToken || tokenSource != null)) {
+      if (!hasConfiguredPathService && isSnapAllowed && (hasToken || tokenSource != null)) {
         String discovery = Config.getSnapPathServiceDiscovery();
         if (!isEmpty(discovery)) {
           LOG.info("Using explicitly configured path service discovery: {}", discovery);
@@ -401,7 +402,7 @@ public class ScionService {
       // The other bootstrap methods must not use the closed token source.
       builder.snapTokenSource = null;
       closeTokenSource(tokenSource);
-      if (isSnapOnly || isExplicit) {
+      if (isSnapOnly || hasConfiguredPathService) {
         throw e;
       }
       LOG.warn("Endhost API bootstrap failed, trying other bootstrap methods: {}", e.toString());

@@ -60,8 +60,7 @@ class LocalAsFromPathServiceTest {
     mock = MockEndhostApi.start(response);
     System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap");
 
-    LocalAS localAS =
-        LocalAsFromPathService.create(mock.getUrl(), null, TrcStore.createEmpty()).get(0);
+    LocalAS localAS = LocalAsFromPathService.create(mock.getUrl(), TrcStore.createEmpty()).get(0);
 
     assertEquals(Collections.singletonList(SNAP_ISD_AS), localAS.getIsdAses());
   }
@@ -79,7 +78,7 @@ class LocalAsFromPathServiceTest {
     mock = MockEndhostApi.start(response);
     System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap;udp");
 
-    List<LocalAS> list = LocalAsFromPathService.create(mock.getUrl(), null, TrcStore.createEmpty());
+    List<LocalAS> list = LocalAsFromPathService.create(mock.getUrl(), TrcStore.createEmpty());
 
     assertEquals(2, list.size());
     LocalAS snapAS = list.get(0);
@@ -102,7 +101,7 @@ class LocalAsFromPathServiceTest {
     mock = MockEndhostApi.start(response);
     System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "udp;snap");
 
-    List<LocalAS> list = LocalAsFromPathService.create(mock.getUrl(), null, TrcStore.createEmpty());
+    List<LocalAS> list = LocalAsFromPathService.create(mock.getUrl(), TrcStore.createEmpty());
 
     assertEquals(2, list.size());
     assertFalse(list.get(0).isSnap());
@@ -127,7 +126,7 @@ class LocalAsFromPathServiceTest {
     TrcStore trcStore = TrcStore.createEmpty();
     Exception e =
         assertThrows(
-            ScionRuntimeException.class, () -> LocalAsFromPathService.create(url, null, trcStore));
+            ScionRuntimeException.class, () -> LocalAsFromPathService.create(url, trcStore));
     // The message names the underlay mode that found no entry.
     assertTrue(e.getMessage().contains("[SNAP]"), e.getMessage());
   }
@@ -153,8 +152,7 @@ class LocalAsFromPathServiceTest {
     System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap");
     System.setProperty(Constants.PROPERTY_SNAP_CONTROL_PLANE, "https://snap.example.com");
     try {
-      List<LocalAS> list =
-          LocalAsFromPathService.create(mock.getUrl(), null, TrcStore.createEmpty());
+      List<LocalAS> list = LocalAsFromPathService.create(mock.getUrl(), TrcStore.createEmpty());
 
       assertEquals(1, list.size());
       assertTrue(list.get(0).isSnap());
@@ -174,8 +172,7 @@ class LocalAsFromPathServiceTest {
 
     String url = mock.getUrl();
     TrcStore trcStore = TrcStore.createEmpty();
-    assertThrows(
-        ScionRuntimeException.class, () -> LocalAsFromPathService.create(url, null, trcStore));
+    assertThrows(ScionRuntimeException.class, () -> LocalAsFromPathService.create(url, trcStore));
   }
 
   @Test
@@ -190,8 +187,7 @@ class LocalAsFromPathServiceTest {
     mock = MockEndhostApi.start(response);
     // PROPERTY_UNDERLAY_MODE intentionally left unset (default is "udp").
 
-    LocalAS localAS =
-        LocalAsFromPathService.create(mock.getUrl(), null, TrcStore.createEmpty()).get(0);
+    LocalAS localAS = LocalAsFromPathService.create(mock.getUrl(), TrcStore.createEmpty()).get(0);
 
     assertEquals(Collections.singletonList(UDP_ISD_AS), localAS.getIsdAses());
   }
@@ -221,7 +217,7 @@ class LocalAsFromPathServiceTest {
     mock = MockEndhostApi.start(response);
     System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap");
 
-    List<LocalAS> list = LocalAsFromPathService.create(mock.getUrl(), null, TrcStore.createEmpty());
+    List<LocalAS> list = LocalAsFromPathService.create(mock.getUrl(), TrcStore.createEmpty());
 
     assertEquals(2, list.size());
     LocalAS snapA = list.get(0);
@@ -293,7 +289,7 @@ class LocalAsFromPathServiceTest {
     mock = MockEndhostApi.start(response);
     System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap;udp");
 
-    List<LocalAS> list = LocalAsFromPathService.create(mock.getUrl(), null, TrcStore.createEmpty());
+    List<LocalAS> list = LocalAsFromPathService.create(mock.getUrl(), TrcStore.createEmpty());
 
     assertEquals(1, list.size());
     assertFalse(list.get(0).isSnap());
@@ -312,8 +308,7 @@ class LocalAsFromPathServiceTest {
     // real mock server.
     String candidates = "http://127.0.0.1:1;" + mock.getUrl();
 
-    LocalAS localAS =
-        LocalAsFromPathService.create(candidates, null, TrcStore.createEmpty()).get(0);
+    LocalAS localAS = LocalAsFromPathService.create(candidates, TrcStore.createEmpty()).get(0);
 
     assertEquals(Collections.singletonList(UDP_ISD_AS), localAS.getIsdAses());
   }

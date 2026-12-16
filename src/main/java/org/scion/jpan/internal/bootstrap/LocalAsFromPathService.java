@@ -37,12 +37,11 @@ public class LocalAsFromPathService {
   private LocalAsFromPathService() {}
 
   /**
-   * Like {@link #create(String, SnapTokenSource, SnapTokenSource, TrcStore, List)}, with one token
-   * source for all underlays and the configured modes.
+   * Like {@link #create(String, SnapTokenSource, SnapTokenSource, TrcStore, List)}, without token
+   * and for the configured modes.
    */
-  public static List<LocalAS> create(
-      String pathService, SnapTokenSource tokenSource, TrcStore trcStore) {
-    return create(pathService, tokenSource, tokenSource, trcStore, Config.getUnderlayModes());
+  public static List<LocalAS> create(String pathService, TrcStore trcStore) {
+    return create(pathService, null, null, trcStore, Config.getUnderlayModes());
   }
 
   /**
