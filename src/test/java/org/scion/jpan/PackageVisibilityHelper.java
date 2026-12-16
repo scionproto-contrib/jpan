@@ -230,7 +230,7 @@ public class PackageVisibilityHelper {
 
   public static String getFirstHop(ScionService ss, PathMetadata path) {
     int id = (int) path.getInterfaces().get(0).getId();
-    return IPHelper.toString(ss.getLocalAS().getBorderRouterAddress(id));
+    return IPHelper.toString(ss.getLocalAS().getBorderRouterAddress(path.getSrcIdsAs(), id));
   }
 
   public abstract static class AbstractChannel extends AbstractScionChannel<AbstractChannel> {

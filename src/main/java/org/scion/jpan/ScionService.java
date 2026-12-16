@@ -687,8 +687,8 @@ public class ScionService {
     return getDefaultUnderlay().getPortRange();
   }
 
-  protected InetSocketAddress getBorderRouterAddress(int interfaceID) {
-    return getDefaultUnderlay().getBorderRouterAddress(interfaceID);
+  protected InetSocketAddress getBorderRouterAddress(long isdAs, int interfaceID) {
+    return getDefaultUnderlay().getBorderRouterAddress(isdAs, interfaceID);
   }
 
   protected SnapDataPlane getSnapDataPlane() {

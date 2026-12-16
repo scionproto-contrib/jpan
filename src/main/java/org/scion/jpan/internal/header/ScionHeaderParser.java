@@ -145,6 +145,10 @@ public class ScionHeaderParser {
     return HeaderConstants.HdrTypes.parse(nextHeader);
   }
 
+  public static long extractDestinationIsdAs(ByteBuffer data) {
+    return data.getLong(12);
+  }
+
   /**
    * Extract the destination socket address without changing the buffer's position.
    *
