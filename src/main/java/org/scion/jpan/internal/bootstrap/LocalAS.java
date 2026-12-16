@@ -27,7 +27,7 @@ public class LocalAS {
   private final List<ServiceNode> controlServices;
   private final List<ServiceNode> discoveryServices;
   private final List<BorderRouter> borderRouters;
-  // The SNAP control service advertised by the endhost API; null if there is none.
+  // The SNAP control service; null if there is none.
   private final String snapControlAddress;
   private final Map<Integer, BorderRouter> interfaceIDs;
   private final List<Long> localIsdAs;
@@ -176,8 +176,7 @@ public class LocalAS {
   }
 
   /**
-   * @return the SNAP control service advertised by the endhost API, or {@code null} if there is
-   *     none
+   * @return the SNAP control service, or {@code null} if there is none
    */
   public String getSnapControlAddress() {
     return snapControlAddress;

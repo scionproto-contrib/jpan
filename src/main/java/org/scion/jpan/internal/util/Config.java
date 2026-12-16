@@ -17,8 +17,10 @@ package org.scion.jpan.internal.util;
 import static org.scion.jpan.Constants.*;
 
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import org.scion.jpan.Constants;
 import org.scion.jpan.ScionUtil;
@@ -49,51 +51,32 @@ public class Config {
     return ScionUtil.getPropertyOrEnv(PROPERTY_BOOTSTRAP_PATH_SERVICE, ENV_BOOTSTRAP_PATH_SERVICE);
   }
 
-  public static List<UnderlayMode> getUnderlayMode() {
+  /**
+   * @return the configured underlay modes, in order of preference, without duplicates
+   */
+  public static List<UnderlayMode> getUnderlayModes() {
     String m =
-        ScionUtil.getPropertyOrEnv(PROPERTY_UNDERLAY_MODE, ENV_UNDERLAY_MODE, DEFAULT_UNDERLAY_MODE)
-            .toLowerCase();
-    String[] entries = m.split(";");
-    List<UnderlayMode> result = new ArrayList<>();
-    Set<UnderlayMode> set = new HashSet<>();
-    for (String entry : entries) {
-      String e = entry.trim();
-      switch (e) {
-        case "udp":
-          checkedAdd(UnderlayMode.UDP, m, result, set);
-          break;
-        case "snap":
-          checkedAdd(UnderlayMode.SNAP, m, result, set);
-          break;
-        default:
-          throw new UnsupportedOperationException(
-              "Unknown underlay mode for " + PROPERTY_UNDERLAY_MODE + ": \"" + m + "\"");
+        ScionUtil.getPropertyOrEnv(
+            PROPERTY_UNDERLAY_MODE, ENV_UNDERLAY_MODE, DEFAULT_UNDERLAY_MODE);
+    Set<UnderlayMode> modes = new LinkedHashSet<>();
+    for (String entry : m.split(";")) {
+      UnderlayMode mode;
+      try {
+        mode = UnderlayMode.valueOf(entry.trim().toUpperCase(Locale.ROOT));
+      } catch (IllegalArgumentException e) {
+        throw new UnsupportedOperationException(
+            "Unknown underlay mode for " + PROPERTY_UNDERLAY_MODE + ": \"" + m + "\"");
+      }
+      if (!modes.add(mode)) {
+        LOG.warn("Duplicate entry in underlay mode config: {}", m);
       }
     }
-    return result;
-  }
-
-  private static void checkedAdd(
-      UnderlayMode mode, String message, List<UnderlayMode> result, Set<UnderlayMode> set) {
-    if (set.add(mode)) {
-      result.add(mode);
-    } else {
-      LOG.warn("Duplicate entry in underlay mode config: {}", message);
-    }
+    return new ArrayList<>(modes);
   }
 
   /** Whether SNAP is the only underlay mode, i.e. SNAP is required. */
   public static boolean isUnderlaySnapOnly() {
-    List<UnderlayMode> modes = getUnderlayMode();
-    return modes.size() == 1 && modes.get(0) == UnderlayMode.SNAP;
-  }
-
-  public static boolean isUnderlaySnapAllowed() {
-    return getUnderlayMode().contains(UnderlayMode.SNAP);
-  }
-
-  public static boolean isUnderlayUdpAllowed() {
-    return getUnderlayMode().contains(UnderlayMode.UDP);
+    return getUnderlayModes().equals(Collections.singletonList(UnderlayMode.SNAP));
   }
 
   public static String getSnapControlPlaneAddress() {

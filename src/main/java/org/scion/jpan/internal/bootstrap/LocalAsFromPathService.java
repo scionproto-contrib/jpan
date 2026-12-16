@@ -42,7 +42,7 @@ public class LocalAsFromPathService {
    */
   public static List<LocalAS> create(
       String pathService, SnapTokenSource tokenSource, TrcStore trcStore) {
-    return create(pathService, tokenSource, trcStore, Config.getUnderlayMode());
+    return create(pathService, tokenSource, trcStore, Config.getUnderlayModes());
   }
 
   /**
@@ -67,20 +67,10 @@ public class LocalAsFromPathService {
     for (Config.UnderlayMode mode : modes) {
       switch (mode) {
         case SNAP:
-          List<LocalAS> snaps =
-              u.hasSnap()
-                  ? createSnaps(u.getSnap(), snList, result.baseUrl, tokenSource, trcStore)
-                  : Collections.emptyList();
-          if (Config.hasSnapControlPlaneAddress()) {
-            // SnapControlClient.create() uses the explicitly configured SNAP control service for
-            // every SNAP entry, so one entry is enough. If the endhost API advertised no (usable)
-            // SNAP, the ISD-AS is taken from the UDP underlay.
-            snaps =
-                snaps.isEmpty()
-                    ? createSnapFromExplicitConfig(u, snList, tokenSource, trcStore)
-                    : snaps.subList(0, 1);
-          }
-          localASList.addAll(snaps);
+          localASList.addAll(
+              Config.hasSnapControlPlaneAddress()
+                  ? createSnapFromExplicitConfig(u, snList, tokenSource, trcStore)
+                  : createSnaps(u.getSnap(), snList, result.baseUrl, tokenSource, trcStore));
           break;
         case UDP:
           if (u.hasUdp()) {
@@ -104,14 +94,11 @@ public class LocalAsFromPathService {
   }
 
   /**
-   * The SNAP control addresses of a response that was not authenticated (plain http to a
-   * non-loopback address) are not used: an on-path attacker could replace them with a server of its
-   * own, which would then receive the SNAP token and could hand out its own data plane key. An
-   * explicitly configured SNAP control address is still used, see {@code
-   * SnapControlClient.create()}.
+   * SNAP control addresses from an insecure endhost API (plain http to a non-loopback address) are
+   * ignored: an on-path attacker could replace them with its own server, which would receive the
+   * SNAP token.
    *
-   * @param baseUrl the URL of the endhost API that sent the response
-   * @return one SNAP LocalAS per advertised SNAP node that has at least one ISD-AS
+   * @return one SNAP LocalAS per advertised SNAP node that has an ISD-AS
    */
   static List<LocalAS> createSnaps(
       Underlays.SnapUnderlay u,
@@ -147,27 +134,26 @@ public class LocalAsFromPathService {
   }
 
   /**
-   * A SNAP LocalAS for an explicitly configured SNAP control service. Its control address is {@code
-   * null} because SnapControlClient.create() uses the configured address. The ISD-ASes are taken
-   * from the UDP underlay.
-   *
-   * @return the LocalAS, or an empty list if the endhost API advertised no UDP underlay, so the
-   *     ISD-AS is unknown
+   * @return a SNAP LocalAS for the explicitly configured SNAP control service, with the ISD-ASes of
+   *     the first advertised SNAP node, or else of the UDP underlay; empty if there are none.
    */
   private static List<LocalAS> createSnapFromExplicitConfig(
       Underlays.ListUnderlaysResponse u,
       List<LocalAS.ServiceNode> snList,
       SnapTokenSource tokenSource,
       TrcStore trcStore) {
-    List<Long> isdAs = u.hasUdp() ? getUdpIsdAsList(u.getUdp()) : Collections.emptyList();
+    String address = Config.getSnapControlPlaneAddress();
+    List<Long> isdAs =
+        u.getSnap().getSnapsList().stream()
+            .map(snap -> snap.getIsdAsesList().stream().distinct().collect(Collectors.toList()))
+            .filter(list -> !list.isEmpty())
+            .findFirst()
+            .orElseGet(() -> u.hasUdp() ? getUdpIsdAsList(u.getUdp()) : Collections.emptyList());
     if (isdAs.isEmpty()) {
-      LOG.warn("Ignoring explicitly configured SNAP control service: the ISD-AS is unknown");
+      LOG.warn("Ignoring explicitly configured SNAP control service {}: ISD-AS unknown", address);
       return Collections.emptyList();
     }
-    LOG.info(
-        "Endhost API advertised no usable SNAP entry, using explicitly configured SNAP control"
-            + " service: {}",
-        Config.getSnapControlPlaneAddress());
+    LOG.info("Using explicitly configured SNAP control service: {}", address);
     return Collections.singletonList(
         newLocalAS(
             LocalAS.Type.SNAP,
@@ -175,7 +161,7 @@ public class LocalAsFromPathService {
             DEFAULT_MTU,
             snList,
             Collections.emptyList(),
-            null,
+            address,
             tokenSource,
             trcStore));
   }

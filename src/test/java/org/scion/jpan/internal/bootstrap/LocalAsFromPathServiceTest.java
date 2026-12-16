@@ -157,8 +157,8 @@ class LocalAsFromPathServiceTest {
 
   @Test
   void create_explicitSnapControlService_returnsOneSnapEntry() throws IOException {
-    // The explicitly configured SNAP control service is used for every SNAP entry, so only the
-    // first advertised SNAP node is kept.
+    // One SNAP entry for the explicitly configured SNAP control service, with the ISD-AS of the
+    // first advertised SNAP node.
     Underlays.ListUnderlaysResponse response =
         Underlays.ListUnderlaysResponse.newBuilder()
             .setSnap(
@@ -182,6 +182,7 @@ class LocalAsFromPathServiceTest {
       assertEquals(1, list.size());
       assertTrue(list.get(0).isSnap());
       assertEquals(Collections.singletonList(SNAP_ISD_AS), list.get(0).getIsdAses());
+      assertEquals("https://snap.example.com", list.get(0).getSnapControlAddress());
     } finally {
       System.clearProperty(Constants.PROPERTY_SNAP_CONTROL_PLANE);
     }

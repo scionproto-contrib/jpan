@@ -204,11 +204,9 @@ TODO Snap
   [#355](https://github.com/scionproto-contrib/jpan/pull/355)
 - Support multi-underlay configs from Endhost API.
   [#356](https://github.com/scionproto-contrib/jpan/pull/356)
-  - **BREAKING CHANGE**: The underlay mode (`SCION_UNDERLAY_MODE` / `org.scion.underlay.mode`) is
-    now an ordered, `;`-separated list of `udp` and `snap`. The value `auto` has been removed, use
-    `snap;udp` instead (SNAP if available, otherwise UDP).
-  - **BREAKING CHANGE**: `ScionService.Builder.localAs(LocalAS)` has been renamed to
-    `addLocalAs(LocalAS)`.
+  - **BREAKING CHANGE**: `SCION_UNDERLAY_MODE` is an ordered, `;`-separated list of `udp` and
+    `snap`. `auto` was removed, use `snap;udp`.
+  - **BREAKING CHANGE**: `ScionService.Builder.localAs()` was renamed to `addLocalAs()`.
 
 ### Fixed
 

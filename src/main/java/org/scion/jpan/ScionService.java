@@ -112,7 +112,7 @@ public class ScionService {
           tokenSource = isEmpty(token) ? null : SnapTokenSource.ofStatic(token);
         }
         List<Config.UnderlayMode> modes =
-            builder.underlayModes != null ? builder.underlayModes : Config.getUnderlayMode();
+            builder.underlayModes != null ? builder.underlayModes : Config.getUnderlayModes();
         List<LocalAS> localASList =
             ScionBootstrapper.fromPathService(addressOrHost, tokenSource, modes);
         // The entries are in order of preference. A SNAP entry without data plane is skipped, the
@@ -252,25 +252,26 @@ public class ScionService {
       return create(fileName, Mode.BOOTSTRAP_TOPO_FILE, builder);
     }
 
-    List<Config.UnderlayMode> modes = Config.getUnderlayMode();
+    List<Config.UnderlayMode> modes = Config.getUnderlayModes();
+    boolean isSnapOnly = Config.isUnderlaySnapOnly();
     for (int i = 0; i < modes.size(); i++) {
       boolean isLastMode = i == modes.size() - 1;
       switch (modes.get(i)) {
         case SNAP:
           validateSnapAuthConfig();
-          T service = null;
           try {
-            service = serviceFromSnapAuth(builder);
+            T service = serviceFromSnapAuth(builder);
+            if (service != null) {
+              return service;
+            }
           } catch (RuntimeException e) {
-            if (Config.isUnderlaySnapOnly()) {
+            if (isSnapOnly) {
               throw e;
             }
             LOG.warn("SNAP bootstrap failed, trying other bootstrap methods: {}", e.toString());
+            break;
           }
-          if (service != null) {
-            return service;
-          }
-          if (Config.isUnderlaySnapOnly()) {
+          if (isSnapOnly) {
             // Without SNAP credentials the other bootstrap methods cannot provide SNAP either.
             throw new ScionRuntimeException(
                 "SNAP is required ("

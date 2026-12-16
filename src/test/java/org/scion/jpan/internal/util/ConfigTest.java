@@ -33,60 +33,51 @@ class ConfigTest {
 
   @Test
   void underlayMode_default_isUdp() {
-    assertEquals(Collections.singletonList(UnderlayMode.UDP), Config.getUnderlayMode());
-    assertTrue(Config.isUnderlayUdpAllowed());
-    assertFalse(Config.isUnderlaySnapAllowed());
+    assertEquals(Collections.singletonList(UnderlayMode.UDP), Config.getUnderlayModes());
     assertFalse(Config.isUnderlaySnapOnly());
   }
 
   @Test
   void underlayMode_snap_isSnapOnly() {
     System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap");
-    assertEquals(Collections.singletonList(UnderlayMode.SNAP), Config.getUnderlayMode());
-    assertTrue(Config.isUnderlaySnapAllowed());
-    assertFalse(Config.isUnderlayUdpAllowed());
+    assertEquals(Collections.singletonList(UnderlayMode.SNAP), Config.getUnderlayModes());
     assertTrue(Config.isUnderlaySnapOnly());
   }
 
   @Test
   void underlayMode_list_keepsOrder() {
     System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap;udp");
-    assertEquals(Arrays.asList(UnderlayMode.SNAP, UnderlayMode.UDP), Config.getUnderlayMode());
+    assertEquals(Arrays.asList(UnderlayMode.SNAP, UnderlayMode.UDP), Config.getUnderlayModes());
     assertFalse(Config.isUnderlaySnapOnly());
 
     System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "udp;snap");
-    assertEquals(Arrays.asList(UnderlayMode.UDP, UnderlayMode.SNAP), Config.getUnderlayMode());
-    assertTrue(Config.isUnderlaySnapAllowed());
-    assertTrue(Config.isUnderlayUdpAllowed());
+    assertEquals(Arrays.asList(UnderlayMode.UDP, UnderlayMode.SNAP), Config.getUnderlayModes());
     assertFalse(Config.isUnderlaySnapOnly());
   }
 
   @Test
   void underlayMode_whitespaceAndCase_areIgnored() {
-    // Before, getUnderlayMode() accepted this but isUnderlaySnapAllowed() threw.
     System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, " SNAP ; Udp ");
-    assertEquals(Arrays.asList(UnderlayMode.SNAP, UnderlayMode.UDP), Config.getUnderlayMode());
-    assertTrue(Config.isUnderlaySnapAllowed());
-    assertTrue(Config.isUnderlayUdpAllowed());
+    assertEquals(Arrays.asList(UnderlayMode.SNAP, UnderlayMode.UDP), Config.getUnderlayModes());
   }
 
   @Test
   void underlayMode_duplicates_areIgnored() {
     System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap;snap");
-    assertEquals(Collections.singletonList(UnderlayMode.SNAP), Config.getUnderlayMode());
+    assertEquals(Collections.singletonList(UnderlayMode.SNAP), Config.getUnderlayModes());
     assertTrue(Config.isUnderlaySnapOnly());
 
     System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "udp;snap;udp");
-    assertEquals(Arrays.asList(UnderlayMode.UDP, UnderlayMode.SNAP), Config.getUnderlayMode());
+    assertEquals(Arrays.asList(UnderlayMode.UDP, UnderlayMode.SNAP), Config.getUnderlayModes());
   }
 
   @Test
   void underlayMode_unknown_throws() {
     for (String mode : new String[] {"auto", "snapp", "snap;auto", ";snap"}) {
       System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, mode);
-      Exception e = assertThrows(UnsupportedOperationException.class, Config::getUnderlayMode);
+      Exception e = assertThrows(UnsupportedOperationException.class, Config::getUnderlayModes);
       assertTrue(e.getMessage().contains(Constants.PROPERTY_UNDERLAY_MODE), e.getMessage());
-      assertThrows(UnsupportedOperationException.class, Config::isUnderlaySnapAllowed, mode);
+      assertThrows(UnsupportedOperationException.class, Config::isUnderlaySnapOnly, mode);
     }
   }
 }

@@ -21,7 +21,6 @@ import java.net.InetSocketAddress;
 import okhttp3.OkHttpClient;
 import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.internal.bootstrap.LocalAS;
-import org.scion.jpan.internal.util.Config;
 import org.scion.jpan.internal.util.HttpEndpoint;
 import org.scion.jpan.internal.util.ProtoHttp;
 import org.scion.jpan.proto.snap.ControlService;
@@ -44,15 +43,9 @@ public final class SnapControlClient {
   private final boolean secureEndpoint;
 
   /**
-   * @return a client for the explicitly configured SNAP control service, or else for the one that
-   *     the endhost API advertised for this AS; {@code null} if there is none.
+   * @return a client for the SNAP control service of this AS; {@code null} if there is none.
    */
   public static SnapControlClient create(LocalAS localAS) {
-    if (Config.hasSnapControlPlaneAddress()) {
-      String explicit = Config.getSnapControlPlaneAddress();
-      LOG.info("Using explicitly defined SNAP control service: {}", explicit);
-      return new SnapControlClient(explicit, localAS.getSnapTokenSource());
-    }
     String address = localAS.getSnapControlAddress();
     return address == null ? null : new SnapControlClient(address, localAS.getSnapTokenSource());
   }
