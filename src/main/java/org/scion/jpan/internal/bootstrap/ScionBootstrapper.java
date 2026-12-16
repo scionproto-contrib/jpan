@@ -77,8 +77,12 @@ public class ScionBootstrapper {
   }
 
   public static synchronized List<LocalAS> fromPathService(
-      String addressOrHost, SnapTokenSource tokenSource, List<Config.UnderlayMode> modes) {
-    return LocalAsFromPathService.create(addressOrHost, tokenSource, TrcStore.createEmpty(), modes);
+      String addressOrHost,
+      SnapTokenSource tokenSource,
+      SnapTokenSource udpTokenSource,
+      List<Config.UnderlayMode> modes) {
+    return LocalAsFromPathService.create(
+        addressOrHost, tokenSource, udpTokenSource, TrcStore.createEmpty(), modes);
   }
 
   private static LocalAS readTopoFile(java.nio.file.Path file) {

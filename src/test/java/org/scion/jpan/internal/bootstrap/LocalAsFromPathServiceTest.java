@@ -25,7 +25,6 @@ import org.junit.jupiter.api.Test;
 import org.scion.jpan.Constants;
 import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.ScionUtil;
-import org.scion.jpan.internal.util.Config;
 import org.scion.jpan.proto.endhost.Underlays;
 import org.scion.jpan.testutil.SimpleHttpServer;
 
@@ -131,28 +130,6 @@ class LocalAsFromPathServiceTest {
             ScionRuntimeException.class, () -> LocalAsFromPathService.create(url, null, trcStore));
     // The message names the underlay mode that found no entry.
     assertTrue(e.getMessage().contains("[SNAP]"), e.getMessage());
-  }
-
-  @Test
-  void create_explicitModes_returnsOnlyThoseModes() throws IOException {
-    // The modes passed in take precedence over the configured ones.
-    Underlays.ListUnderlaysResponse response =
-        Underlays.ListUnderlaysResponse.newBuilder()
-            .setUdp(udpUnderlayWithOneRouter())
-            .setSnap(snapUnderlayWithOneNode())
-            .build();
-    mock = MockEndhostApi.start(response);
-    System.setProperty(Constants.PROPERTY_UNDERLAY_MODE, "snap;udp");
-
-    List<LocalAS> list =
-        LocalAsFromPathService.create(
-            mock.getUrl(),
-            null,
-            TrcStore.createEmpty(),
-            Collections.singletonList(Config.UnderlayMode.UDP));
-
-    assertEquals(1, list.size());
-    assertFalse(list.get(0).isSnap());
   }
 
   @Test

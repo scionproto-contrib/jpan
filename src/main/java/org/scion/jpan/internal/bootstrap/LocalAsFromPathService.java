@@ -37,25 +37,28 @@ public class LocalAsFromPathService {
   private LocalAsFromPathService() {}
 
   /**
-   * Like {@link #create(String, SnapTokenSource, TrcStore, List)}, for the configured underlay
-   * modes.
+   * Like {@link #create(String, SnapTokenSource, SnapTokenSource, TrcStore, List)}, with one token
+   * source for all underlays and the configured modes.
    */
   public static List<LocalAS> create(
       String pathService, SnapTokenSource tokenSource, TrcStore trcStore) {
-    return create(pathService, tokenSource, trcStore, Config.getUnderlayModes());
+    return create(pathService, tokenSource, tokenSource, trcStore, Config.getUnderlayModes());
   }
 
   /**
    * @param pathService one or more path service addresses, separated by ';'
-   * @param tokenSource source of the SNAP auth token; {@code null} if there is none.
+   * @param tokenSource source of the token for the query and the SNAP entries; {@code null} if
+   *     there is none.
+   * @param udpTokenSource source of the token for the UDP entry; {@code null} if there is none.
    * @param trcStore TRC store
-   * @param modes the underlay modes to return entries for, in order of preference
+   * @param modes the underlay modes, in order of preference
    * @return the entries for the underlay modes, in the order of the modes
    * @throws ScionRuntimeException if the endhost API is unreachable or offers none of the modes
    */
   public static List<LocalAS> create(
       String pathService,
       SnapTokenSource tokenSource,
+      SnapTokenSource udpTokenSource,
       TrcStore trcStore,
       List<Config.UnderlayMode> modes) {
     List<LocalAS.ServiceNode> snList = getServiceNodeList(pathService);
@@ -74,7 +77,7 @@ public class LocalAsFromPathService {
           break;
         case UDP:
           if (u.hasUdp()) {
-            localASList.add(createUdp(u.getUdp(), snList, tokenSource, trcStore));
+            localASList.add(createUdp(u.getUdp(), snList, udpTokenSource, trcStore));
           }
           break;
       }

@@ -350,9 +350,8 @@ or specifying a local topology file or a topology server address.
 The requestMethod `Scion.defaultService()` (internally called by `ScionDatagramChannel.open()`) will 
 attempt to get network information in the following order until it succeeds:
 - For debugging: Check for local topology file (if file name is provided)
-- Endhost API, in the order of the underlay mode entries: `udp`: path service (if address is
-  provided); `snap`: SNAP bootstrap (if SNAP credentials are configured), see
-  [SNAP](#snap----warning-support-is-experimental-api-is-not-stable).
+- Check for endhost API (path service): if an address is provided or, with SNAP credentials, via
+  discovery, see [SNAP](#snap----warning-support-is-experimental-api-is-not-stable).
 - For debugging: Check for bootstrap server address (if address is provided)
 - For debugging: Check for DNS records in non-default DNS server (if DNS server name is provided)
 - Check for daemon
@@ -432,6 +431,9 @@ SNAP also requires a token, either:
   ```
 - or an explicit token, together with an endhost API (`SCION_BOOTSTRAP_PATH_SERVICE`) or an endhost
   API discovery service (`SCION_SNAP_PS_DISCOVERY`). The token is not renewed.
+
+The UDP underlay uses the token only if it is explicitly configured, never the authentication
+service.
 
 The authentication service and the SNAP control plane (advertised by the endhost API unless set
 explicitly) must use https; plain http is only accepted for loopback addresses.
