@@ -16,6 +16,10 @@ package org.scion.jpan.internal.util;
 
 import static org.scion.jpan.Constants.*;
 
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
 import org.scion.jpan.Constants;
 import org.scion.jpan.ScionUtil;
 
@@ -23,10 +27,9 @@ public class Config {
 
   private Config() {}
 
-  public enum UnderlayMode {
+  public enum UnderlayType {
     UDP,
-    SNAP,
-    AUTO
+    SNAP
   }
 
   public static int getControlPlaneTimeoutMs() {
@@ -42,26 +45,38 @@ public class Config {
     return ScionUtil.getPropertyOrEnv(PROPERTY_BOOTSTRAP_PATH_SERVICE, ENV_BOOTSTRAP_PATH_SERVICE);
   }
 
-  public static UnderlayMode getUnderlayMode() {
-    String m =
-        ScionUtil.getPropertyOrEnv(PROPERTY_UNDERLAY_MODE, ENV_UNDERLAY_MODE, DEFAULT_UNDERLAY_MODE)
-            .toLowerCase();
-    switch (m) {
+  /**
+   * @return the configured underlay mode: "udp", "snap" or "auto" (not validated)
+   */
+  public static String getUnderlayMode() {
+    return ScionUtil.getPropertyOrEnv(
+            PROPERTY_UNDERLAY_MODE, ENV_UNDERLAY_MODE, DEFAULT_UNDERLAY_MODE)
+        .trim()
+        .toLowerCase(Locale.ROOT);
+  }
+
+  /**
+   * @return the underlay types that the configured underlay mode allows, in order of preference:
+   *     "udp" → UDP, "snap" → SNAP, "auto" → SNAP, then UDP.
+   */
+  public static List<UnderlayType> getUnderlayTypes() {
+    String mode = getUnderlayMode();
+    switch (mode) {
       case "udp":
-        return UnderlayMode.UDP;
+        return Collections.singletonList(UnderlayType.UDP);
       case "snap":
-        return UnderlayMode.SNAP;
+        return Collections.singletonList(UnderlayType.SNAP);
       case "auto":
-        return UnderlayMode.AUTO;
+        return Arrays.asList(UnderlayType.SNAP, UnderlayType.UDP);
       default:
         throw new UnsupportedOperationException(
-            "Unknown underlay mode for " + PROPERTY_UNDERLAY_MODE + ": \"" + m + "\"");
+            "Unknown underlay mode for " + PROPERTY_UNDERLAY_MODE + ": \"" + mode + "\"");
     }
   }
 
-  public static boolean isUnderlaySnapAllowed() {
-    UnderlayMode mode = getUnderlayMode();
-    return UnderlayMode.SNAP.equals(mode) || UnderlayMode.AUTO.equals(mode);
+  /** Whether SNAP is the only underlay type, i.e. SNAP is required. */
+  public static boolean isUnderlaySnapOnly() {
+    return getUnderlayTypes().equals(Collections.singletonList(UnderlayType.SNAP));
   }
 
   public static String getSnapControlPlaneAddress() {

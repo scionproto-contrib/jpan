@@ -32,7 +32,7 @@ public class ScionServiceExtensionTest {
     // Small test to confirm that we can create subclasses of ScionService. This is, for example,
     // Useful to create Mock-implementations for testing.
     MyLocalAs localAs = new MyLocalAs(Collections.singletonList(42L), true);
-    MyScionService mss = new MyScionService.Builder().localAs(localAs).build();
+    MyScionService mss = new MyScionService.Builder().addLocalAs(localAs).build();
 
     assertEquals(42, (long) mss.getLocalIsdAsList().get(0));
     assertTrue(mss.checkLocalIsdAs);
@@ -45,6 +45,7 @@ public class ScionServiceExtensionTest {
 
     protected MyLocalAs(List<Long> localIsdAs, boolean isCoreAs) {
       super(
+          Type.E_API_UDP,
           localIsdAs,
           isCoreAs,
           1024,
@@ -52,7 +53,7 @@ public class ScionServiceExtensionTest {
           Collections.emptyList(),
           Collections.emptyList(),
           Collections.emptyList(),
-          Collections.emptyList(),
+          null,
           null,
           null);
     }

@@ -23,6 +23,7 @@ import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.time.Duration;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.stream.Stream;
 import org.scion.jpan.ScionException;
 import org.scion.jpan.ScionRuntimeException;
@@ -74,9 +75,10 @@ public class ScionBootstrapper {
     return LocalAsFromDaemon.create(daemonService, TrcStore.createEmpty());
   }
 
-  public static synchronized LocalAS fromPathService(
-      String addressOrHost, SnapTokenSource tokenSource) {
-    return LocalAsFromPathService.create(addressOrHost, tokenSource, TrcStore.createEmpty());
+  public static synchronized List<LocalAS> fromPathService(
+      String addressOrHost, SnapTokenSource tokenSource, SnapTokenSource udpTokenSource) {
+    return LocalAsFromPathService.create(
+        addressOrHost, tokenSource, udpTokenSource, TrcStore.createEmpty());
   }
 
   private static LocalAS readTopoFile(java.nio.file.Path file) {

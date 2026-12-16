@@ -23,54 +23,29 @@ import org.scion.jpan.internal.util.IPHelper;
 /** Information about local AS. */
 public class LocalAS {
 
+  private final Type type;
   private final List<ServiceNode> controlServices;
   private final List<ServiceNode> discoveryServices;
   private final List<BorderRouter> borderRouters;
-  private final List<String> snapControlAddresses;
+  // The SNAP control service; null if there is none.
+  private final String snapControlAddress;
   private final Map<Integer, BorderRouter> interfaceIDs;
   private final List<Long> localIsdAs;
-  // The ISD-AS of the UDP border routers, if localIsdAs was taken from a SNAP entry; see
-  // withoutSnap().
-  private final List<Long> udpIsdAs;
   private final boolean isCoreAs;
   private final int localMtu;
   private final DispatcherPortRange portRange;
   private final SnapTokenSource snapTokenSource;
   private final TrcStore trcStore;
 
-  /**
-   * @param snapTokenSource source of the SNAP auth token; {@code null} if there is none.
-   */
-  protected LocalAS(
-      List<Long> localIsdAs,
-      boolean isCoreAs,
-      int localMtu,
-      DispatcherPortRange portRange,
-      List<ServiceNode> controlServices,
-      List<ServiceNode> discoveryServices,
-      List<BorderRouter> borderRouters,
-      List<String> snapControlAddresses,
-      SnapTokenSource snapTokenSource,
-      TrcStore trcStore) {
-    this(
-        localIsdAs,
-        isCoreAs,
-        localMtu,
-        portRange,
-        controlServices,
-        discoveryServices,
-        borderRouters,
-        snapControlAddresses,
-        snapTokenSource,
-        trcStore,
-        localIsdAs);
+  public enum Type {
+    E_API_UDP,
+    SNAP,
+    LEGACY_UDP,
+    DAEMON
   }
 
-  /**
-   * @param udpIsdAs the ISD-AS of the UDP border routers, if it differs from {@code localIsdAs}
-   *     (taken from a SNAP entry)
-   */
   protected LocalAS(
+      Type type,
       List<Long> localIsdAs,
       boolean isCoreAs,
       int localMtu,
@@ -78,45 +53,22 @@ public class LocalAS {
       List<ServiceNode> controlServices,
       List<ServiceNode> discoveryServices,
       List<BorderRouter> borderRouters,
-      List<String> snapControlAddresses,
+      String snapControlAddress,
       SnapTokenSource snapTokenSource,
-      TrcStore trcStore,
-      List<Long> udpIsdAs) {
+      TrcStore trcStore) {
+    this.type = type;
     this.localIsdAs = Collections.unmodifiableList(localIsdAs);
-    this.udpIsdAs = udpIsdAs;
     this.isCoreAs = isCoreAs;
     this.localMtu = localMtu;
     this.portRange = portRange;
     this.controlServices = controlServices;
     this.discoveryServices = discoveryServices;
     this.borderRouters = borderRouters;
-    this.snapControlAddresses = snapControlAddresses;
+    this.snapControlAddress = snapControlAddress;
     this.interfaceIDs = initInterfaceIDs(borderRouters);
     this.snapTokenSource =
         snapTokenSource != null ? snapTokenSource : SnapTokenSource.ofStatic(null);
     this.trcStore = trcStore;
-  }
-
-  /**
-   * @return this AS for the UDP underlay, used if the SNAP data plane is not available: with the
-   *     ISD-AS of the UDP border routers (the SNAP AS may differ) and without SNAP control nodes.
-   */
-  public LocalAS withoutSnap() {
-    if (udpIsdAs.isEmpty() || (udpIsdAs.equals(localIsdAs) && snapControlAddresses.isEmpty())) {
-      return this;
-    }
-    return new LocalAS(
-        udpIsdAs,
-        isCoreAs,
-        localMtu,
-        portRange,
-        controlServices,
-        discoveryServices,
-        borderRouters,
-        Collections.emptyList(),
-        snapTokenSource,
-        trcStore,
-        udpIsdAs);
   }
 
   private static Map<Integer, LocalAS.BorderRouter> initInterfaceIDs(
@@ -188,17 +140,29 @@ public class LocalAS {
     return snapTokenSource;
   }
 
+  public boolean isSnap() {
+    return type == Type.SNAP;
+  }
+
   @Override
   public String toString() {
     StringBuilder sb = new StringBuilder();
+    sb.append("Type: ").append(type).append('\n');
     sb.append("ISD/AS: ").append(localIsdAs).append('\n');
     sb.append("Core: ").append(isCoreAs).append('\n');
     sb.append("MTU: ").append(localMtu).append('\n');
-    for (ServiceNode sn : controlServices) {
-      sb.append("Control server:   ").append(sn).append('\n');
+    if (snapControlAddress != null) {
+      sb.append("SNAP control:     ").append(snapControlAddress).append('\n');
     }
-    for (ServiceNode sn : discoveryServices) {
-      sb.append("Discovery server: ").append(sn).append('\n');
+    if (controlServices != null) {
+      for (ServiceNode sn : controlServices) {
+        sb.append("Control server:   ").append(sn).append('\n');
+      }
+    }
+    if (discoveryServices != null) {
+      for (ServiceNode sn : discoveryServices) {
+        sb.append("Discovery server: ").append(sn).append('\n');
+      }
     }
     return sb.toString();
   }
@@ -211,8 +175,11 @@ public class LocalAS {
     return Collections.unmodifiableList(borderRouters);
   }
 
-  public List<String> getSnapControlAddresses() {
-    return Collections.unmodifiableList(snapControlAddresses);
+  /**
+   * @return the SNAP control service, or {@code null} if there is none
+   */
+  public String getSnapControlAddress() {
+    return snapControlAddress;
   }
 
   public static class BorderRouter {

@@ -61,6 +61,10 @@ public class PackageVisibilityHelper {
     return dp == null ? null : dp.getAddress();
   }
 
+  public static LocalAS getLocalAS(ScionService ss) {
+    return ss.getLocalAS();
+  }
+
   public static String getSnapToken(ScionService ss) {
     return ss.getLocalAS().getSnapTokenSource().getToken();
   }
@@ -70,7 +74,7 @@ public class PackageVisibilityHelper {
   }
 
   public static List<PathMetadata> getPaths(ScionService ss, long srcIsdAs, long dstIsdAs) {
-    return ss.getPathList(srcIsdAs, dstIsdAs);
+    return ss.getPathList(srcIsdAs, dstIsdAs, ss.getLocalAS());
   }
 
   public static HeaderConstants.HdrTypes getNextHdr(ByteBuffer packet) {

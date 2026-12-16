@@ -20,7 +20,6 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.util.*;
-import java.util.stream.Collectors;
 import org.scion.jpan.internal.*;
 import org.scion.jpan.internal.bootstrap.DNSHelper;
 import org.scion.jpan.internal.bootstrap.EndhostApiDiscoveryClient;
@@ -58,7 +57,7 @@ public class ScionService {
   private static final Object LOCK = new Object();
   private static ScionService defaultService = null;
 
-  private final LocalAS localAS;
+  private final List<LocalAS> localAS;
   private final ControlServiceGrpc controlService;
   private final PathServiceRpc pathService;
   private final DaemonServiceGrpc daemonService;
@@ -85,8 +84,7 @@ public class ScionService {
 
   static <T extends ScionService> T create(String addressOrHost, Mode mode, Builder<T> builder) {
     final LocalAS localAS;
-    if (mode != Mode.BOOTSTRAP_PATH_SERVICE
-        && Config.getUnderlayMode() == Config.UnderlayMode.SNAP) {
+    if (mode != Mode.BOOTSTRAP_PATH_SERVICE && Config.isUnderlaySnapOnly()) {
       // Only the path service (endhost API) advertises a SNAP data plane. Fail here rather than
       // on every channel creation.
       throw new ScionRuntimeException(
@@ -105,47 +103,96 @@ public class ScionService {
           daemonService.close();
           throw new ScionRuntimeException("Could not connect to daemon at: " + addressOrHost, e);
         }
-        return builder.localAs(localAS).daemonService(daemonService).build();
+        return builder.addLocalAs(localAS).daemonService(daemonService).build();
       case BOOTSTRAP_PATH_SERVICE:
-        LOG.info("Bootstrapping with path service: {}", addressOrHost);
-        SnapTokenSource tokenSource = builder.snapTokenSource;
-        if (tokenSource == null) {
-          String token = getExplicitSnapToken(builder);
-          tokenSource = isEmpty(token) ? null : SnapTokenSource.ofStatic(token);
-        }
-        LocalAS snapOrUdpAS = ScionBootstrapper.fromPathService(addressOrHost, tokenSource);
-        SnapDataPlane snapDataPlane = initializeSnapDataPlaneIfEnabled(snapOrUdpAS);
-        // In "auto" mode without SNAP data plane, the ISD-AS of the SNAP entry would be wrong.
-        PathServiceRpc pathService;
-        try {
-          localAS = checkStartShim(snapDataPlane == null ? snapOrUdpAS.withoutSnap() : snapOrUdpAS);
-          pathService = PathServiceRpc.create(localAS);
-        } catch (RuntimeException e) {
-          if (snapDataPlane != null) {
-            snapDataPlane.close();
-          }
-          throw e;
-        }
-        return builder
-            .localAs(localAS)
-            .pathService(pathService)
-            .snapDataPlane(snapDataPlane)
-            .build();
+        return createFromEndhostApi(addressOrHost, builder);
       case BOOTSTRAP_VIA_DNS:
         LOG.info("Bootstrapping control service via DNS: {}", addressOrHost);
         localAS = checkStartShim(ScionBootstrapper.fromDns(addressOrHost));
-        return builder.localAs(localAS).controlService(ControlServiceGrpc.create(localAS)).build();
+        return builder
+            .addLocalAs(localAS)
+            .controlService(ControlServiceGrpc.create(localAS))
+            .build();
       case BOOTSTRAP_SERVER_IP:
         LOG.info("Bootstrapping control service with IP address: {}", addressOrHost);
         localAS = checkStartShim(ScionBootstrapper.fromBootstrapServerIP(addressOrHost));
-        return builder.localAs(localAS).controlService(ControlServiceGrpc.create(localAS)).build();
+        return builder
+            .addLocalAs(localAS)
+            .controlService(ControlServiceGrpc.create(localAS))
+            .build();
       case BOOTSTRAP_TOPO_FILE:
         LOG.info("Bootstrapping control service from file: {}", addressOrHost);
         localAS = checkStartShim(ScionBootstrapper.fromTopoFile(addressOrHost));
-        return builder.localAs(localAS).controlService(ControlServiceGrpc.create(localAS)).build();
+        return builder
+            .addLocalAs(localAS)
+            .controlService(ControlServiceGrpc.create(localAS))
+            .build();
       default:
         throw new UnsupportedOperationException();
     }
+  }
+
+  private static <T extends ScionService> T createFromEndhostApi(
+      String addressOrHost, Builder<T> builder) {
+    LOG.info("Bootstrapping with path service: {}", addressOrHost);
+    // UDP uses the token if, and only if, it is explicitly configured; never one from the auth
+    // service. The two are exclusive: the auth service is only used without explicit token.
+    String token = getExplicitSnapToken(builder);
+    SnapTokenSource udpTokenSource = isEmpty(token) ? null : SnapTokenSource.ofStatic(token);
+    SnapTokenSource tokenSource =
+        builder.snapTokenSource != null ? builder.snapTokenSource : udpTokenSource;
+    List<LocalAS> localASList =
+        ScionBootstrapper.fromPathService(addressOrHost, tokenSource, udpTokenSource);
+    // The entries are in order of preference. A SNAP entry without data plane is skipped, the
+    // next one is tried.
+    List<String> unavailableSnaps = new ArrayList<>();
+    for (LocalAS snapOrUdpAS : localASList) {
+      SnapDataPlane snapDataPlane = null;
+      if (snapOrUdpAS.isSnap()) {
+        SnapControlClient controlClient = SnapControlClient.create(snapOrUdpAS);
+        snapDataPlane = controlClient == null ? null : controlClient.getDataPlane();
+        if (snapDataPlane == null) {
+          String endpoint =
+              controlClient == null
+                  ? "no SNAP control endpoint for " + snapOrUdpAS.getIsdAses()
+                  : controlClient.getUrl();
+          LOG.info("SNAP data plane unavailable ({}), trying next underlay", endpoint);
+          unavailableSnaps.add(endpoint);
+          continue;
+        }
+      }
+      try {
+        PathServiceRpc pathService = PathServiceRpc.create(snapOrUdpAS);
+        if (!snapOrUdpAS.isSnap()) {
+          checkStartShim(snapOrUdpAS);
+          if (builder.snapTokenSource != null) {
+            // Not used by UDP.
+            builder.snapTokenSource.close();
+            builder.snapTokenSource = null;
+          }
+        }
+        return builder
+            .addLocalAs(snapOrUdpAS)
+            .pathService(pathService)
+            .snapDataPlane(snapDataPlane)
+            .build();
+      } catch (RuntimeException e) {
+        if (snapDataPlane != null) {
+          snapDataPlane.close();
+        }
+        throw e;
+      }
+    }
+    // Only SNAP entries were advertised (or allowed), and none of them is available.
+    throw new ScionRuntimeException(
+        "No usable underlay from "
+            + addressOrHost
+            + ": no SNAP data plane available ("
+            + String.join("; ", unavailableSnaps)
+            + ")"
+            + (Config.getUnderlayTypes().contains(Config.UnderlayType.UDP)
+                ? " and no UDP underlay advertised"
+                : ""));
   }
 
   private static LocalAS checkStartShim(LocalAS localAS) {
@@ -163,29 +210,6 @@ public class ScionService {
     synchronized (LOCK) {
       defaultService = newDefaultService;
     }
-  }
-
-  private static SnapDataPlane initializeSnapDataPlaneIfEnabled(LocalAS localAS) {
-    if (!Config.isUnderlaySnapAllowed()) {
-      return null;
-    }
-    boolean isSnapRequired = Config.getUnderlayMode() == Config.UnderlayMode.SNAP;
-    List<SnapControlClient> controlClients = SnapControlClient.create(localAS);
-    if (controlClients.isEmpty()) {
-      if (isSnapRequired) {
-        throw new ScionRuntimeException("No SNAP control endpoint is available");
-      }
-      return null;
-    }
-    SnapDataPlane dataPlane = SnapControlClient.getDataPlane(controlClients);
-    if (dataPlane == null && isSnapRequired) {
-      throw new ScionRuntimeException(
-          "SNAP is required, but the SNAP data plane address could not be retrieved from "
-              + controlClients.stream()
-                  .map(SnapControlClient::getUrl)
-                  .collect(Collectors.toList()));
-    }
-    return dataPlane;
   }
 
   /**
@@ -237,26 +261,9 @@ public class ScionService {
       return create(fileName, Mode.BOOTSTRAP_TOPO_FILE, builder);
     }
 
-    // Try SNAP discovery service
-    if (Config.isUnderlaySnapAllowed()) {
-      validateSnapAuthConfig();
-      try {
-        T service = serviceFromSnapAuth(builder);
-        if (service != null) {
-          return service;
-        }
-      } catch (RuntimeException e) {
-        if (Config.getUnderlayMode() != Config.UnderlayMode.AUTO) {
-          throw e;
-        }
-        // "auto": SNAP if available, otherwise UDP.
-        LOG.warn("SNAP bootstrap failed, trying other bootstrap methods: {}", e.toString());
-      }
-    }
-
-    String pathService = Config.getPathService();
-    if (pathService != null) {
-      return create(pathService, Mode.BOOTSTRAP_PATH_SERVICE, builder);
+    T service = serviceFromEndhostApi(builder);
+    if (service != null) {
+      return service;
     }
 
     String server = ScionUtil.getPropertyOrEnv(PROPERTY_BOOTSTRAP_HOST, ENV_BOOTSTRAP_HOST);
@@ -302,7 +309,7 @@ public class ScionService {
     throw new ScionRuntimeException("Could not connect to daemon, DNS or bootstrap resource.");
   }
 
-  /** Configuration errors are reported in every underlay mode, also in "auto". */
+  /** Configuration errors are reported in every underlay mode. */
   private static void validateSnapAuthConfig() {
     String authKey = Config.getSnapAuthKey();
     String authService = Config.getSnapAuthenticationService();
@@ -314,69 +321,86 @@ public class ScionService {
   }
 
   /**
-   * Bootstraps via a path service with a SNAP token: either an explicitly configured token, or one
-   * obtained from the auth service with the API key. The path services are explicitly configured,
-   * or discovered via an explicitly configured discovery service, or via the one that the auth
-   * service names.
+   * Bootstraps via an endhost API, with the underlay types of the configured mode in order of
+   * preference. The endhost API is configured explicitly or, with SNAP credentials, discovered.
+   * With an API key, the SNAP token is obtained from the auth service first.
    *
-   * @return the service, or {@code null} if neither a token nor an API key is configured, or if
-   *     only a token is configured but no path service or discovery service.
+   * @return the service, or {@code null} to try the other bootstrap methods
    */
-  private static <T extends ScionService> T serviceFromSnapAuth(Builder<T> builder) {
+  private static <T extends ScionService> T serviceFromEndhostApi(Builder<T> builder) {
+    boolean isSnapAllowed = Config.getUnderlayTypes().contains(Config.UnderlayType.SNAP);
+    boolean isSnapOnly = Config.isUnderlaySnapOnly();
+    String pathServices = Config.getPathService();
+    boolean hasConfiguredPathService = !isEmpty(pathServices);
     String authKey = Config.getSnapAuthKey();
     String authService = Config.getSnapAuthenticationService();
-    String apiToken = getExplicitSnapToken(builder);
-    boolean isTokenFromApiKey = isEmpty(apiToken);
-    String pathServices = Config.getPathService();
-    String discoveryClient = Config.getSnapPathServiceDiscovery();
-    if (isTokenFromApiKey && authKey == null) {
-      return null; // no SNAP credentials
-    }
-    if (!isTokenFromApiKey && isEmpty(pathServices) && isEmpty(discoveryClient)) {
-      // Token only: leave it to the other bootstrap methods.
-      return null;
-    }
-
-    if (!isTokenFromApiKey) {
-      LOG.info("Using explicit endhost API token.");
-    }
-    if (!isEmpty(pathServices)) {
-      LOG.info("Using explicitly configured path services: {}", pathServices);
-    }
-    if (!isEmpty(discoveryClient)) {
-      LOG.info("Using explicitly configured path service discovery: {}", discoveryClient);
-    }
-    // implicit path service, explicit discovery service
-    if (isEmpty(pathServices) && !isEmpty(discoveryClient)) {
-      pathServices = discoverPathServices(discoveryClient);
-    }
-    // implicit API token
-    if (isTokenFromApiKey) {
-      AAClient.Result result = AAClient.fetch(authKey, authService);
-      apiToken = result.snapToken;
-      // implicit path service, implicit API token, implicit discovery service
-      if (isEmpty(pathServices)) {
-        pathServices = discoverPathServices(discoveryUrl(result.endhostApiDiscoveryUrl));
+    boolean hasToken = !isEmpty(getExplicitSnapToken(builder));
+    if (isSnapAllowed) {
+      validateSnapAuthConfig();
+      if (isSnapOnly && !hasToken && authKey == null) {
+        // Without credentials no bootstrap method can provide SNAP.
+        throw new ScionRuntimeException(
+            "SNAP is required ("
+                + ENV_UNDERLAY_MODE
+                + "=snap), but no SNAP credentials are configured: set an API key and an"
+                + " authentication service, or a token together with an endhost API or an"
+                + " endhost API discovery service.");
       }
     }
-    if (isEmpty(pathServices)) {
-      throw new ScionRuntimeException("SNAP is configured but no PathService is given.");
+
+    boolean needsAuthService = isSnapAllowed && !hasToken && authKey != null;
+    // Tokens obtained with the API key expire, they are renewed by the token source. With SNAP, the
+    // token source ends up in LocalAS, which closes it with this service, see close(); with UDP,
+    // createFromEndhostApi() closes it.
+    SnapTokenSource tokenSource = null;
+    String discoveryFromAuthService = null;
+    if (needsAuthService) {
+      try {
+        AAClient.Result result = AAClient.fetch(authKey, authService);
+        tokenSource = SnapTokenSource.fromApiKey(authKey, authService, result.snapToken);
+        discoveryFromAuthService = discoveryUrl(result.endhostApiDiscoveryUrl);
+      } catch (RuntimeException e) {
+        if (isSnapOnly) {
+          throw e;
+        }
+        LOG.warn("SNAP authentication failed, continuing without SNAP token: {}", e.toString());
+      }
     }
-    // Tokens obtained with the API key expire, they are renewed by the token source.
-    // Explicitly configured tokens cannot be renewed. The token source ends up in LocalAS, which
-    // closes it with this service, see close().
-    SnapTokenSource tokenSource =
-        isTokenFromApiKey
-            ? SnapTokenSource.fromApiKey(authKey, authService, apiToken)
-            : SnapTokenSource.ofStatic(apiToken);
+
     try {
+      if (!hasConfiguredPathService && isSnapAllowed && (hasToken || tokenSource != null)) {
+        String discovery = Config.getSnapPathServiceDiscovery();
+        if (!isEmpty(discovery)) {
+          LOG.info("Using explicitly configured path service discovery: {}", discovery);
+          pathServices = discoverPathServices(discovery);
+        } else if (discoveryFromAuthService != null) {
+          pathServices = discoverPathServices(discoveryFromAuthService);
+        }
+      }
+      if (isEmpty(pathServices)) {
+        if (isSnapOnly) {
+          throw new ScionRuntimeException("SNAP is configured but no endhost API was found.");
+        }
+        closeTokenSource(tokenSource);
+        return null;
+      }
       builder.snapTokenSource = tokenSource;
-      return create(pathServices, Mode.BOOTSTRAP_PATH_SERVICE, builder);
+      return createFromEndhostApi(pathServices, builder);
     } catch (RuntimeException e) {
-      // In "auto" mode, the other bootstrap methods must not use the closed token source.
+      // The other bootstrap methods must not use the closed token source.
       builder.snapTokenSource = null;
+      closeTokenSource(tokenSource);
+      if (isSnapOnly || hasConfiguredPathService) {
+        throw e;
+      }
+      LOG.warn("Endhost API bootstrap failed, trying other bootstrap methods: {}", e.toString());
+      return null;
+    }
+  }
+
+  private static void closeTokenSource(SnapTokenSource tokenSource) {
+    if (tokenSource != null) {
       tokenSource.close();
-      throw e;
     }
   }
 
@@ -458,7 +482,7 @@ public class ScionService {
     }
     if (localAS != null) {
       // Stops the renewal of a token obtained with an API key.
-      localAS.getSnapTokenSource().close();
+      localAS.forEach(x -> x.getSnapTokenSource().close());
     }
   }
 
@@ -551,7 +575,7 @@ public class ScionService {
    * @return All paths returned by the path service. Returns an empty list if no paths are found.
    */
   public List<Path> getPaths(long dstIsdAs, InetAddress dstAddress, int dstPort) {
-    return getPaths(ScionAddress.create(dstIsdAs, dstAddress), dstPort);
+    return getPaths(ScionAddress.create(dstIsdAs, dstAddress), dstPort, getDefaultUnderlay());
   }
 
   /**
@@ -563,7 +587,7 @@ public class ScionService {
    * @throws ScionException if the DNS/TXT lookup did not return a (valid) SCION address.
    */
   public List<Path> lookupPaths(String hostName, int port) throws ScionException {
-    return getPaths(AddressLookupService.lookupAddress(hostName), port);
+    return getPaths(AddressLookupService.lookupAddress(hostName), port, getDefaultUnderlay());
   }
 
   /**
@@ -574,7 +598,10 @@ public class ScionService {
    * @throws ScionException if the DNS/TXT lookup did not return a (valid) SCION address.
    */
   public List<Path> lookupPaths(InetSocketAddress dstAddr) throws ScionException {
-    return getPaths(AddressLookupService.lookupAddress(dstAddr.getHostString()), dstAddr.getPort());
+    return getPaths(
+        AddressLookupService.lookupAddress(dstAddr.getHostString()),
+        dstAddr.getPort(),
+        getDefaultUnderlay());
   }
 
   /**
@@ -583,8 +610,8 @@ public class ScionService {
    * @param dstAddress Destination SCION address
    * @return All paths returned by the path service.
    */
-  private List<Path> getPaths(ScionAddress dstAddress, int dstPort) {
-    List<PathMetadata> paths = getPathList(dstAddress.getIsdAs());
+  private List<Path> getPaths(ScionAddress dstAddress, int dstPort, LocalAS localAS) {
+    List<PathMetadata> paths = getPathList(dstAddress.getIsdAs(), localAS);
     List<Path> scionPaths = new ArrayList<>(paths.size());
     boolean isSnap = snapDataPlane != null;
     for (PathMetadata meta : paths) {
@@ -594,20 +621,24 @@ public class ScionService {
     return scionPaths;
   }
 
+  private LocalAS getDefaultUnderlay() {
+    return localAS.get(0);
+  }
+
   /**
    * @return local ISD/AS. If multiple are available, it will return a random one.
    * @deprecated To be removed in 0.8.0.
    */
   @Deprecated
   public long getLocalIsdAs() {
-    return localAS.getIsdAs();
+    return getDefaultUnderlay().getIsdAs();
   }
 
   /**
    * @return all local ISD/ASes
    */
   public List<Long> getLocalIsdAsList() {
-    return localAS.getIsdAses();
+    return getDefaultUnderlay().getIsdAses();
   }
 
   /**
@@ -619,23 +650,23 @@ public class ScionService {
     return AddressLookupService.getIsdAs(hostName);
   }
 
-  private List<PathMetadata> getPathList(long dstIsdAs) {
+  private List<PathMetadata> getPathList(long dstIsdAs, LocalAS localAS) {
     List<PathMetadata> list;
     if (pathService != null) {
       // query path service (new endhost API)
       list = new ArrayList<>();
-      for (Long srcIsdAs : getLocalIsdAsList()) {
-        list.addAll(getPathList(srcIsdAs, dstIsdAs));
+      for (Long srcIsdAs : localAS.getIsdAses()) {
+        list.addAll(getPathList(srcIsdAs, dstIsdAs, localAS));
       }
     } else {
       // query daemon or control service
       // TODO implement multi-ISD capability
-      list = getPathList(getLocalIsdAs(), dstIsdAs);
+      list = getPathList(localAS.getIsdAs(), dstIsdAs, localAS);
     }
     return list;
   }
 
-  List<PathMetadata> getPathList(long srcIsdAs, long dstIsdAs) {
+  List<PathMetadata> getPathList(long srcIsdAs, long dstIsdAs, LocalAS localAS) {
     List<PathMetadata> list;
     if (pathService != null) {
       list = PathBuilder.getPathsPS(pathService, localAS, srcIsdAs, dstIsdAs);
@@ -653,11 +684,11 @@ public class ScionService {
   }
 
   LocalAS.DispatcherPortRange getLocalPortRange() {
-    return localAS.getPortRange();
+    return getDefaultUnderlay().getPortRange();
   }
 
   protected InetSocketAddress getBorderRouterAddress(int interfaceID) {
-    return localAS.getBorderRouterAddress(interfaceID);
+    return getDefaultUnderlay().getBorderRouterAddress(interfaceID);
   }
 
   protected SnapDataPlane getSnapDataPlane() {
@@ -673,11 +704,11 @@ public class ScionService {
   }
 
   protected LocalAS getLocalAS() {
-    return localAS;
+    return getDefaultUnderlay();
   }
 
   public static class Builder<T extends ScionService> {
-    protected LocalAS localAS;
+    protected List<LocalAS> localAS = new ArrayList<>();
     protected ControlServiceGrpc controlService;
     protected PathServiceRpc pathService;
     protected DaemonServiceGrpc daemonService;
@@ -695,8 +726,8 @@ public class ScionService {
       return (T) new ScionService(this);
     }
 
-    public Builder<T> localAs(LocalAS localAS) {
-      this.localAS = localAS;
+    public Builder<T> addLocalAs(LocalAS localAS) {
+      this.localAS.add(localAS);
       return this;
     }
 

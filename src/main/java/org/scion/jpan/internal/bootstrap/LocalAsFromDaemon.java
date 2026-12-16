@@ -34,6 +34,7 @@ public class LocalAsFromDaemon {
   public static LocalAS create(DaemonServiceGrpc daemonService, TrcStore trcStore) {
     Daemon.ASResponse as = readASInfo(daemonService);
     return new LocalAS(
+        LocalAS.Type.DAEMON,
         Collections.singletonList(as.getIsdAs()),
         as.getCore(),
         as.getMtu(),
@@ -41,7 +42,7 @@ public class LocalAsFromDaemon {
         null,
         null,
         readBorderRouterAddresses(daemonService),
-        Collections.emptyList(),
+        null,
         null,
         trcStore);
   }

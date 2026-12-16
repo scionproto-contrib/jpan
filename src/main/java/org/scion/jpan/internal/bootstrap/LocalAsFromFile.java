@@ -90,6 +90,7 @@ public class LocalAsFromFile {
     }
 
     return new LocalAS(
+        LocalAS.Type.LEGACY_UDP,
         Collections.singletonList(localIsdAs),
         isCoreAs,
         localMtu,
@@ -97,7 +98,7 @@ public class LocalAsFromFile {
         controlServices,
         discoveryServices,
         borderRouters,
-        Collections.emptyList(),
+        null,
         null,
         trcStore);
   }
