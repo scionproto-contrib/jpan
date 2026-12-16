@@ -76,13 +76,15 @@ public class LocalAS {
     Map<Long, Map<Integer, LocalAS.BorderRouter>> brMap = new HashMap<>();
     for (LocalAS.BorderRouter br : borderRouters) {
       for (Integer brIfId : br.getInterfaces()) {
-        brMap.compute(br.isdAs, (isdAs, map) -> {
-          if (map == null) {
-            map = new HashMap<>();
-          }
-          map.put(brIfId, br);
-          return map;
-        });
+        brMap.compute(
+            br.isdAs,
+            (isdAs, map) -> {
+              if (map == null) {
+                map = new HashMap<>();
+              }
+              map.put(brIfId, br);
+              return map;
+            });
       }
     }
     return brMap;
@@ -119,8 +121,10 @@ public class LocalAS {
   }
 
   /**
-   * Address of the first hop border router for a given interface ID.
+   * Address of the first hop border router for a given interface ID. Interface IDs are only unique
+   * within an AS, so the lookup also needs the local ISD-AS.
    *
+   * @param isdAs the local ISD-AS that the border router belongs to
    * @param interfaceId border router interface ID
    * @return The address of the border router or 'null' if the br ID is not found.
    */

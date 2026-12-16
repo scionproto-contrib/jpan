@@ -23,16 +23,21 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import org.scion.jpan.Path;
+import org.scion.jpan.ScionUtil;
 import org.scion.jpan.internal.Underlay;
 import org.scion.jpan.internal.bootstrap.LocalAS;
 import org.scion.jpan.internal.header.PathRawParserLight;
 import org.scion.jpan.internal.header.ScionHeaderParser;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Sends and receives underlay packets directly over UDP, to and from the border routers of the
  * local AS. Uses a {@link NatMapping} to find the source address when the host is behind a NAT.
  */
 public final class UdpUnderlay implements Underlay {
+
+  private static final Logger LOG = LoggerFactory.getLogger(UdpUnderlay.class.getName());
 
   private final LocalAS localAS;
   private final DatagramChannel channel;
@@ -127,7 +132,15 @@ public final class UdpUnderlay implements Underlay {
       if (pathPos > 0) {
         int interfaceId = PathRawParserLight.extractLastInterfaceID(buffer, pathPos);
         long isdAs = ScionHeaderParser.extractDestinationIsdAs(buffer);
-        return localAS.getBorderRouterAddress(isdAs, interfaceId);
+        InetSocketAddress firstHop = localAS.getBorderRouterAddress(isdAs, interfaceId);
+        if (firstHop == null) {
+          LOG.info(
+              "Dropping packet from {}: no border router for ISD-AS {} and interface ID {}",
+              srcAddress,
+              ScionUtil.toStringIA(isdAs),
+              interfaceId);
+        }
+        return firstHop;
       }
     }
     // With path length == 0 or without ScionService we just use the IP source address.

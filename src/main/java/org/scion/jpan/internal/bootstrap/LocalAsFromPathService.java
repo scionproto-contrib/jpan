@@ -256,6 +256,14 @@ public class LocalAsFromPathService {
   private static List<LocalAS.BorderRouter> getBorderRouterList(Underlays.UdpUnderlay u) {
     List<LocalAS.BorderRouter> list = new ArrayList<>();
     for (Underlays.Router r : u.getRoutersList()) {
+      if (r.getIsdAs() == 0) {
+        // Border routers are looked up by ISD-AS and interface ID, so paths through this router
+        // will not find it.
+        LOG.error(
+            "ListUnderlays: router {} has no ISD-AS, paths via its interfaces {} will fail",
+            r.getAddress(),
+            r.getInterfacesList());
+      }
       LocalAS.BorderRouter br = new LocalAS.BorderRouter(r.getAddress(), r.getIsdAs());
       for (Integer i : r.getInterfacesList()) {
         br.addInterface(i);

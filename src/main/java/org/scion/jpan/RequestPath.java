@@ -45,7 +45,11 @@ public class RequestPath extends Path {
       int interfaceId = (int) metadata.getInterfaces().get(0).getId();
       firstHop = localAS.getBorderRouterAddress(metadata.getSrcIdsAs(), interfaceId);
       if (firstHop == null) {
-        throw new ScionRuntimeException("No router found with interface ID " + interfaceId);
+        throw new ScionRuntimeException(
+            "No router found with ISD-AS "
+                + ScionUtil.toStringIA(metadata.getSrcIdsAs())
+                + " and interface ID "
+                + interfaceId);
       }
     }
     return create(metadata, dstIP, dstPort, firstHop);

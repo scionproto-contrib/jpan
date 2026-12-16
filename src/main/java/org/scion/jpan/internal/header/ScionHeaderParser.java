@@ -22,8 +22,6 @@ import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.Scmp;
 import org.scion.jpan.internal.util.ByteUtil;
 
-import static org.scion.jpan.internal.util.ByteUtil.readBoolean;
-
 /** Utility methods for reading and writing the Common Header and Address Header. */
 public class ScionHeaderParser {
 
