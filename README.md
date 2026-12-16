@@ -413,12 +413,11 @@ endhost sends and receives all SCION traffic through an encrypted, WireGuard-lik
 data plane, instead of talking to the border routers directly. This works behind a NAT and lets
 endhosts use SCION even if their local network does not offer it.
 
-SNAP can be enabled with the underlay mode config, an ordered, `;`-separated
-list that contains `snap`. Note that `snap` connectivity is verified during `ScionService` 
-creation while `udp` is verified only during channel creation. Options:
+SNAP can be enabled with the underlay mode config. Note that `snap` connectivity is verified
+during `ScionService` creation while `udp` is verified only during channel creation. Options:
+- `udp` (default): UDP only.
 - `snap`: SNAP is required; JPAN reports an error if it is not available.
-- `snap;udp`: SNAP if available, otherwise UDP.
-- `udp;snap`: UDP if the endhost API advertises UDP routers, otherwise SNAP.
+- `auto`: SNAP if available, otherwise UDP.
 
 SNAP also requires a token, either:
 - an API key and an authentication service, which issues (and renews) tokens. The endhost APIs
@@ -440,7 +439,7 @@ explicitly) must use https; plain http is only accepted for loopback addresses.
 
 | Option                                    | Java property                       | Environment variable           | Default value |
 |-------------------------------------------|-------------------------------------|--------------------------------|---------------|
-| Underlay, `;`-separated: `udp`, `snap`    | `org.scion.underlay.mode`           | `SCION_UNDERLAY_MODE`          | `udp`         |
+| Underlay: `udp`, `snap` or `auto`         | `org.scion.underlay.mode`           | `SCION_UNDERLAY_MODE`          | `udp`         |
 | SNAP authentication service (address/URL) | `org.scion.snap.auth.service`       | `SCION_SNAP_AUTH_SERVICE`      |               |
 | SNAP authentication key (API key)         | `org.scion.snap.auth.key`           | `SCION_SNAP_AUTH_KEY`          |               |
 | SNAP token (instead of an API key)        | `org.scion.snap.authToken`          | `SCION_SNAP_AUTH_TOKEN`        |               |

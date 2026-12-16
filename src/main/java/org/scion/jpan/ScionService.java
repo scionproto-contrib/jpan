@@ -105,7 +105,7 @@ public class ScionService {
         }
         return builder.addLocalAs(localAS).daemonService(daemonService).build();
       case BOOTSTRAP_PATH_SERVICE:
-        return createFromEndhostApi(addressOrHost, Config.getUnderlayModes(), builder);
+        return createFromEndhostApi(addressOrHost, builder);
       case BOOTSTRAP_VIA_DNS:
         LOG.info("Bootstrapping control service via DNS: {}", addressOrHost);
         localAS = checkStartShim(ScionBootstrapper.fromDns(addressOrHost));
@@ -132,11 +132,8 @@ public class ScionService {
     }
   }
 
-  /**
-   * @param modes the underlay modes to use, in order of preference
-   */
   private static <T extends ScionService> T createFromEndhostApi(
-      String addressOrHost, List<Config.UnderlayMode> modes, Builder<T> builder) {
+      String addressOrHost, Builder<T> builder) {
     LOG.info("Bootstrapping with path service: {}", addressOrHost);
     // UDP uses the token if, and only if, it is explicitly configured; never one from the auth
     // service. The two are exclusive: the auth service is only used without explicit token.
@@ -145,7 +142,7 @@ public class ScionService {
     SnapTokenSource tokenSource =
         builder.snapTokenSource != null ? builder.snapTokenSource : udpTokenSource;
     List<LocalAS> localASList =
-        ScionBootstrapper.fromPathService(addressOrHost, tokenSource, udpTokenSource, modes);
+        ScionBootstrapper.fromPathService(addressOrHost, tokenSource, udpTokenSource);
     // The entries are in order of preference. A SNAP entry without data plane is skipped, the
     // next one is tried.
     List<String> unavailableSnaps = new ArrayList<>();
@@ -193,7 +190,9 @@ public class ScionService {
             + ": no SNAP data plane available ("
             + String.join("; ", unavailableSnaps)
             + ")"
-            + (modes.contains(Config.UnderlayMode.UDP) ? " and no UDP underlay advertised" : ""));
+            + (Config.getUnderlayTypes().contains(Config.UnderlayType.UDP)
+                ? " and no UDP underlay advertised"
+                : ""));
   }
 
   private static LocalAS checkStartShim(LocalAS localAS) {
@@ -322,15 +321,14 @@ public class ScionService {
   }
 
   /**
-   * Bootstraps via an endhost API, with the underlay modes in the configured order. The endhost API
-   * is configured explicitly or, with SNAP credentials, discovered. With an API key, the SNAP token
-   * is obtained from the auth service, after UDP was tried without it if UDP comes first.
+   * Bootstraps via an endhost API, with the underlay types of the configured mode in order of
+   * preference. The endhost API is configured explicitly or, with SNAP credentials, discovered.
+   * With an API key, the SNAP token is obtained from the auth service first.
    *
    * @return the service, or {@code null} to try the other bootstrap methods
    */
   private static <T extends ScionService> T serviceFromEndhostApi(Builder<T> builder) {
-    List<Config.UnderlayMode> modes = Config.getUnderlayModes();
-    boolean isSnapAllowed = modes.contains(Config.UnderlayMode.SNAP);
+    boolean isSnapAllowed = Config.getUnderlayTypes().contains(Config.UnderlayType.SNAP);
     boolean isSnapOnly = Config.isUnderlaySnapOnly();
     String pathServices = Config.getPathService();
     boolean hasConfiguredPathService = !isEmpty(pathServices);
@@ -351,16 +349,6 @@ public class ScionService {
     }
 
     boolean needsAuthService = isSnapAllowed && !hasToken && authKey != null;
-    if (needsAuthService && hasConfiguredPathService && modes.get(0) == Config.UnderlayMode.UDP) {
-      // UDP is preferred and must not depend on the auth service: try UDP without token first.
-      try {
-        return createFromEndhostApi(
-            pathServices, Collections.singletonList(Config.UnderlayMode.UDP), builder);
-      } catch (RuntimeException e) {
-        LOG.info("No usable UDP underlay, trying SNAP: {}", e.toString());
-      }
-    }
-
     // Tokens obtained with the API key expire, they are renewed by the token source. With SNAP, the
     // token source ends up in LocalAS, which closes it with this service, see close(); with UDP,
     // createFromEndhostApi() closes it.
@@ -397,7 +385,7 @@ public class ScionService {
         return null;
       }
       builder.snapTokenSource = tokenSource;
-      return createFromEndhostApi(pathServices, modes, builder);
+      return createFromEndhostApi(pathServices, builder);
     } catch (RuntimeException e) {
       // The other bootstrap methods must not use the closed token source.
       builder.snapTokenSource = null;

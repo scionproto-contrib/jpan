@@ -36,12 +36,9 @@ public class LocalAsFromPathService {
 
   private LocalAsFromPathService() {}
 
-  /**
-   * Like {@link #create(String, SnapTokenSource, SnapTokenSource, TrcStore, List)}, without token
-   * and for the configured modes.
-   */
+  /** Like {@link #create(String, SnapTokenSource, SnapTokenSource, TrcStore)}, without token. */
   public static List<LocalAS> create(String pathService, TrcStore trcStore) {
-    return create(pathService, null, null, trcStore, Config.getUnderlayModes());
+    return create(pathService, null, null, trcStore);
   }
 
   /**
@@ -50,24 +47,23 @@ public class LocalAsFromPathService {
    *     there is none.
    * @param udpTokenSource source of the token for the UDP entry; {@code null} if there is none.
    * @param trcStore TRC store
-   * @param modes the underlay modes, in order of preference
-   * @return the entries for the underlay modes, in the order of the modes
-   * @throws ScionRuntimeException if the endhost API is unreachable or offers none of the modes
+   * @return the entries for the underlay types of the configured underlay mode, in order of
+   *     preference
+   * @throws ScionRuntimeException if the endhost API is unreachable or offers no usable entry
    */
   public static List<LocalAS> create(
       String pathService,
       SnapTokenSource tokenSource,
       SnapTokenSource udpTokenSource,
-      TrcStore trcStore,
-      List<Config.UnderlayMode> modes) {
+      TrcStore trcStore) {
     List<LocalAS.ServiceNode> snList = getServiceNodeList(pathService);
     String token = tokenSource == null ? null : tokenSource.getToken();
     QueryResult result = query(snList, pathService, token);
     Underlays.ListUnderlaysResponse u = result.response;
 
     List<LocalAS> localASList = new ArrayList<>();
-    for (Config.UnderlayMode mode : modes) {
-      switch (mode) {
+    for (Config.UnderlayType type : Config.getUnderlayTypes()) {
+      switch (type) {
         case SNAP:
           localASList.addAll(
               Config.hasSnapControlPlaneAddress()
@@ -90,7 +86,7 @@ public class LocalAsFromPathService {
           "No usable underlay: endhost API "
               + result.baseUrl
               + " advertised no usable entry for underlay mode "
-              + modes);
+              + Config.getUnderlayMode());
     }
     return localASList;
   }

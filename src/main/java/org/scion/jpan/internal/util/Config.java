@@ -16,24 +16,18 @@ package org.scion.jpan.internal.util;
 
 import static org.scion.jpan.Constants.*;
 
-import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Set;
 import org.scion.jpan.Constants;
 import org.scion.jpan.ScionUtil;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 public class Config {
 
-  private static final Logger LOG = LoggerFactory.getLogger(Config.class.getName());
-
   private Config() {}
 
-  public enum UnderlayMode {
+  public enum UnderlayType {
     UDP,
     SNAP
   }
@@ -52,31 +46,37 @@ public class Config {
   }
 
   /**
-   * @return the configured underlay modes, in order of preference, without duplicates
+   * @return the configured underlay mode: "udp", "snap" or "auto" (not validated)
    */
-  public static List<UnderlayMode> getUnderlayModes() {
-    String m =
-        ScionUtil.getPropertyOrEnv(
-            PROPERTY_UNDERLAY_MODE, ENV_UNDERLAY_MODE, DEFAULT_UNDERLAY_MODE);
-    Set<UnderlayMode> modes = new LinkedHashSet<>();
-    for (String entry : m.split(";")) {
-      UnderlayMode mode;
-      try {
-        mode = UnderlayMode.valueOf(entry.trim().toUpperCase(Locale.ROOT));
-      } catch (IllegalArgumentException e) {
-        throw new UnsupportedOperationException(
-            "Unknown underlay mode for " + PROPERTY_UNDERLAY_MODE + ": \"" + m + "\"");
-      }
-      if (!modes.add(mode)) {
-        LOG.warn("Duplicate entry in underlay mode config: {}", m);
-      }
-    }
-    return new ArrayList<>(modes);
+  public static String getUnderlayMode() {
+    return ScionUtil.getPropertyOrEnv(
+            PROPERTY_UNDERLAY_MODE, ENV_UNDERLAY_MODE, DEFAULT_UNDERLAY_MODE)
+        .trim()
+        .toLowerCase(Locale.ROOT);
   }
 
-  /** Whether SNAP is the only underlay mode, i.e. SNAP is required. */
+  /**
+   * @return the underlay types that the configured underlay mode allows, in order of preference:
+   *     "udp" → UDP, "snap" → SNAP, "auto" → SNAP, then UDP.
+   */
+  public static List<UnderlayType> getUnderlayTypes() {
+    String mode = getUnderlayMode();
+    switch (mode) {
+      case "udp":
+        return Collections.singletonList(UnderlayType.UDP);
+      case "snap":
+        return Collections.singletonList(UnderlayType.SNAP);
+      case "auto":
+        return Arrays.asList(UnderlayType.SNAP, UnderlayType.UDP);
+      default:
+        throw new UnsupportedOperationException(
+            "Unknown underlay mode for " + PROPERTY_UNDERLAY_MODE + ": \"" + mode + "\"");
+    }
+  }
+
+  /** Whether SNAP is the only underlay type, i.e. SNAP is required. */
   public static boolean isUnderlaySnapOnly() {
-    return getUnderlayModes().equals(Collections.singletonList(UnderlayMode.SNAP));
+    return getUnderlayTypes().equals(Collections.singletonList(UnderlayType.SNAP));
   }
 
   public static String getSnapControlPlaneAddress() {
