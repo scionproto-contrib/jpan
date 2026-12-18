@@ -449,12 +449,12 @@ public class ScionHeaderParser {
       if (payLoadLen < 8) {
         return PRE + "Invalid payload length: UDP header requires 8 bytes, got " + payLoadLen;
       }
-      return validateUDP(data, start);
+      return validateUDP(data, start, payLoadLen);
     } else if (nextHeader == HeaderConstants.HdrTypes.SCMP.code()) {
       if (payLoadLen < 4) {
         return PRE + "Invalid payload length: SCMP header requires 4 bytes, got " + payLoadLen;
       }
-      return validateSCMP(data, start);
+      return validateSCMP(data, start, payLoadLen);
     }
     return PRE + "Unsupported header type: " + nextHeader;
   }
@@ -484,34 +484,55 @@ public class ScionHeaderParser {
     return null;
   }
 
-  private static String validateUDP(ByteBuffer data, int start) {
+  private static String validateUDP(ByteBuffer data, int start, int payLoadLen) {
     final String PRE = "SCION UDP packet validation failed: ";
 
-    // get remote port from UDP overlay
-    int srcPort = Short.toUnsignedInt(data.getShort());
+    int l4Start = data.position();
+    // get ports from UDP overlay
+    data.getShort(); // src port may be 0, e.g. for SVC requests...?
     int dstPort = Short.toUnsignedInt(data.getShort());
-    if (srcPort == 0) {
-      return PRE + "Invalid source port: " + srcPort;
-    }
     if (dstPort == 0) {
       return PRE + "Invalid destination port: " + dstPort; // can this happen?
+    }
+    int udpLength = Short.toUnsignedInt(data.getShort());
+    if (udpLength < 8 || udpLength > payLoadLen) {
+      return PRE + "Invalid UDP length: " + udpLength + ", payload length: " + payLoadLen;
+    }
+    if (!ScionChecksum.verify(
+        data,
+        start,
+        l4Start,
+        udpLength,
+        HeaderConstants.HdrTypes.UDP.code(),
+        ScionChecksum.UDP_CHECKSUM_OFFSET)) {
+      return PRE + "Invalid UDP checksum";
     }
     // rewind to original offset
     data.position(start);
     return null;
   }
 
-  private static String validateSCMP(ByteBuffer data, int start) {
+  private static String validateSCMP(ByteBuffer data, int start, int payLoadLen) {
     final String PRE = "SCION SCMP packet validation failed: ";
 
     if (data.limit() - start > 1232) {
       return PRE + "Length exceeds 1232 bytes: " + (data.limit() - start);
     }
 
+    int l4Start = data.position();
     int type = ByteUtil.toUnsigned(data.get());
     int code = ByteUtil.toUnsigned(data.get());
     data.getShort(); // checksum
-    // TODO validate checksum
+    // Without extension headers, the SCMP message is the whole payload.
+    if (!ScionChecksum.verify(
+        data,
+        start,
+        l4Start,
+        payLoadLen,
+        HeaderConstants.HdrTypes.SCMP.code(),
+        ScionChecksum.SCMP_CHECKSUM_OFFSET)) {
+      return PRE + "Invalid SCMP checksum";
+    }
 
     Scmp.TypeCode typeCode = Scmp.TypeCode.parseOrNull(type, code);
     if (typeCode == null || typeCode.type() == Scmp.Type.ERROR_3) {
@@ -662,8 +683,8 @@ public class ScionHeaderParser {
     i0 = ByteUtil.writeInt(i0, 0, 16, srcPort);
     i0 = ByteUtil.writeInt(i0, 16, 16, dstPort);
     i1 = ByteUtil.writeInt(i1, 0, 16, packetLength + 8);
-    int checkSum = 0; // We do not check it.
-    i1 = ByteUtil.write16(i1, 16, checkSum);
+    // The checksum covers the payload, so it is written later, see ScionChecksum.write().
+    i1 = ByteUtil.write16(i1, 16, 0);
     data.putInt(i0);
     data.putInt(i1);
   }

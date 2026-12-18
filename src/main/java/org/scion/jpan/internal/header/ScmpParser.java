@@ -35,7 +35,7 @@ public class ScmpParser {
       ByteBuffer buffer, Scmp.Type type, int identifier, int sequenceNumber, byte[] data) {
     buffer.put(ByteUtil.toByte(type.id()));
     buffer.put(ByteUtil.toByte(0));
-    buffer.putShort((short) 0); // TODO checksum
+    buffer.putShort((short) 0); // checksum, see ScionChecksum.write()
     buffer.putShort((short) identifier); // unsigned
     buffer.putShort((short) sequenceNumber); // unsigned
     buffer.put(data);
@@ -45,7 +45,7 @@ public class ScmpParser {
       ByteBuffer buffer, Scmp.Type type, int identifier, int sequenceNumber) {
     buffer.put(ByteUtil.toByte(type.id()));
     buffer.put(ByteUtil.toByte(0));
-    buffer.putShort((short) 0); // TODO checksum
+    buffer.putShort((short) 0); // checksum, see ScionChecksum.write()
     buffer.putShort((short) identifier); // unsigned
     buffer.putShort((short) sequenceNumber); // unsigned
 
@@ -86,8 +86,7 @@ public class ScmpParser {
   public static Scmp.Message consume(ByteBuffer data, ResponsePath path) {
     int type = ByteUtil.toUnsigned(data.get());
     int code = ByteUtil.toUnsigned(data.get());
-    data.getShort(); // checksum
-    // TODO validate checksum
+    data.getShort(); // checksum, verified in ScionHeaderParser.validate()
 
     Scmp.TypeCode typeCode = Scmp.TypeCode.parse(type, code);
     Scmp.Type typeEnum = Scmp.Type.parse(type);

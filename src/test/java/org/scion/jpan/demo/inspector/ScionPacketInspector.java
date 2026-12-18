@@ -19,6 +19,7 @@ import java.net.*;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import org.scion.jpan.internal.header.HeaderConstants;
+import org.scion.jpan.internal.header.ScionChecksum;
 
 public class ScionPacketInspector {
   private final ScionHeader scionHeader = new ScionHeader();
@@ -164,11 +165,17 @@ public class ScionPacketInspector {
   }
 
   public void writePacket(ByteBuffer newData, byte[] userData) {
+    int start = newData.position();
     scionHeader.write(
         newData, userData.length, pathHeaderScion.length(), Constants.PathTypes.SCION);
     pathHeaderScion.write(newData);
     overlayHeaderUdp.write(newData, userData.length);
     newData.put(userData);
+    // Tests change addresses, ports or the payload, so the checksum that was read may be wrong.
+    ByteBuffer packet = newData.duplicate();
+    packet.limit(newData.position());
+    packet.position(start);
+    ScionChecksum.write(packet);
   }
 
   public void writePacketSCMP(ByteBuffer newData) {

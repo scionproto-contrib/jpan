@@ -27,6 +27,7 @@ import org.scion.jpan.demo.inspector.ScionHeader;
 import org.scion.jpan.demo.inspector.ScionPacketInspector;
 import org.scion.jpan.demo.inspector.ScmpHeader;
 import org.scion.jpan.internal.header.HeaderConstants;
+import org.scion.jpan.internal.header.ScionChecksum;
 import org.scion.jpan.internal.header.ScionHeaderParser;
 import org.scion.jpan.internal.header.ScmpParser;
 import org.scion.jpan.internal.util.ByteUtil;
@@ -257,11 +258,16 @@ class ScionHeaderParserTest {
 
   @Test
   void validate_udpSrcPortZero() {
+    // Source port 0 is accepted, e.g. for replies to SVC requests, which are sent to port 0.
     byte[] packet = packetBytes.clone();
     int udpPos = ScionHeaderParser.extractHeaderLength(ByteBuffer.wrap(packet));
     packet[udpPos] = 0;
     packet[udpPos + 1] = 0;
-    assertValidationFails(packet, "Invalid source port: 0");
+    // The port is part of the checksum.
+    ScionChecksum.write(ByteBuffer.wrap(packet));
+    ByteBuffer buffer = ByteBuffer.wrap(packet);
+    assertNull(ScionHeaderParser.validate(buffer));
+    assertEquals(0, buffer.position());
   }
 
   @Test
