@@ -19,6 +19,8 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.net.InetSocketAddress;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
+
 import org.junit.jupiter.api.Test;
 import org.scion.jpan.ScionUtil;
 import org.scion.jpan.internal.util.IPHelper;
@@ -60,11 +62,14 @@ class LocalASTest {
   }
 
   private static LocalAS create(LocalAS.BorderRouter... borderRouters) {
+    HashMap<Long, Integer> mtu = new HashMap<>();
+    mtu.put(ISD_AS_1, 1200);
+    mtu.put(ISD_AS_2, 1200);
     return new LocalAS(
         LocalAS.Type.E_API_UDP,
         Arrays.asList(ISD_AS_1, ISD_AS_2),
         false,
-        1200,
+        mtu,
         LocalAS.DispatcherPortRange.createAll(),
         Collections.emptyList(),
         Collections.emptyList(),

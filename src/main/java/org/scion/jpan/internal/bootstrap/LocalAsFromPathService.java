@@ -32,9 +32,6 @@ public class LocalAsFromPathService {
 
   private static final Logger LOG = LoggerFactory.getLogger(LocalAsFromPathService.class.getName());
 
-  // TODO The endhost API does not advertise an MTU for SNAP.
-  private static final int DEFAULT_MTU = 1200;
-
   private LocalAsFromPathService() {}
 
   /** Like {@link #create(String, SnapTokenSource, SnapTokenSource, TrcStore)}, without token. */
@@ -134,7 +131,7 @@ public class LocalAsFromPathService {
           newLocalAS(
               LocalAS.Type.SNAP,
               isdAs,
-              DEFAULT_MTU,
+              new HashMap<>(),
               snList,
               Collections.emptyList(),
               snap.getAddress(),
@@ -170,7 +167,7 @@ public class LocalAsFromPathService {
         newLocalAS(
             LocalAS.Type.SNAP,
             isdAs,
-            DEFAULT_MTU,
+            new HashMap<>(),
             snList,
             Collections.emptyList(),
             address,
@@ -183,11 +180,8 @@ public class LocalAsFromPathService {
       List<LocalAS.ServiceNode> snList,
       SnapTokenSource tokenSource,
       TrcStore trcStore) {
-    int mtu =
-        udp.getLocalAsesList().stream()
-            .map(Underlays.LocalAs::getMtu)
-            .min(Integer::compareTo)
-            .orElse(DEFAULT_MTU);
+    Map<Long, Integer> mtu = new HashMap<>();
+    udp.getLocalAsesList().stream().forEach(x -> mtu.put(x.getIsdAs(), x.getMtu()));
     return newLocalAS(
         LocalAS.Type.E_API_UDP,
         getUdpIsdAsList(udp),
@@ -224,7 +218,7 @@ public class LocalAsFromPathService {
   private static LocalAS newLocalAS(
       LocalAS.Type type,
       List<Long> isdAs,
-      int mtu,
+      Map<Long, Integer> mtu,
       List<LocalAS.ServiceNode> snList,
       List<LocalAS.BorderRouter> borderRouters,
       String snapControlAddress,

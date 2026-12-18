@@ -172,7 +172,6 @@ TODO
 ## 0.9.0 - WIP
 
 - TODO What is up with path-services not being listed in SNAP discovery service
-- Handle MTU and LocalPorts in new Endhost API
 
 TODO
 - Think how to implement multi-page segment requests.
@@ -195,7 +194,8 @@ TODO Snap
   [#358](https://github.com/scionproto-contrib/jpan/pull/358)
 - UDP and SCMP checksums. Packets with checksum 0 are still accepted.
   [#359](https://github.com/scionproto-contrib/jpan/pull/359)
-
+- Proper MTU handling with new endhost API
+  [#360](https://github.com/scionproto-contrib/jpan/pull/360)
 
 ### Changed
 

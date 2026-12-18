@@ -21,6 +21,8 @@ import java.net.InetSocketAddress;
 import java.net.UnknownHostException;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+
 import org.junit.jupiter.api.Test;
 import org.scion.jpan.*;
 import org.scion.jpan.internal.bootstrap.LocalAS;
@@ -175,7 +177,7 @@ class PathTest {
         new MyLocalAs(
             Collections.emptyList(),
             false,
-            0,
+            Collections.emptyMap(),
             LocalAS.DispatcherPortRange.createAll(),
             Collections.emptyList(),
             Collections.emptyList(),
@@ -195,7 +197,7 @@ class PathTest {
     protected MyLocalAs(
         List<Long> localIsdAs,
         boolean isCoreAs,
-        int localMtu,
+        Map<Long, Integer> localMtu,
         DispatcherPortRange portRange,
         List<ServiceNode> controlServices,
         List<ServiceNode> discoveryServices,

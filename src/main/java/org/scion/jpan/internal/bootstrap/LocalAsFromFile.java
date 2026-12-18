@@ -93,7 +93,7 @@ public class LocalAsFromFile {
         LocalAS.Type.LEGACY_UDP,
         Collections.singletonList(localIsdAs),
         isCoreAs,
-        localMtu,
+        Collections.singletonMap(localIsdAs, localMtu),
         portRange,
         controlServices,
         discoveryServices,

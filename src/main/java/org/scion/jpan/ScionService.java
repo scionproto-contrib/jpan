@@ -651,17 +651,9 @@ public class ScionService {
   }
 
   private List<PathMetadata> getPathList(long dstIsdAs, LocalAS localAS) {
-    List<PathMetadata> list;
-    if (pathService != null) {
-      // query path service (new endhost API)
-      list = new ArrayList<>();
-      for (Long srcIsdAs : localAS.getIsdAses()) {
-        list.addAll(getPathList(srcIsdAs, dstIsdAs, localAS));
-      }
-    } else {
-      // query daemon or control service
-      // TODO implement multi-ISD capability
-      list = getPathList(localAS.getIsdAs(), dstIsdAs, localAS);
+    List<PathMetadata> list = new ArrayList<>();
+    for (Long srcIsdAs : localAS.getIsdAses()) {
+      list.addAll(getPathList(srcIsdAs, dstIsdAs, localAS));
     }
     return list;
   }

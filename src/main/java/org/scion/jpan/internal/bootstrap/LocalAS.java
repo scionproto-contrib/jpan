@@ -23,6 +23,9 @@ import org.scion.jpan.internal.util.IPHelper;
 /** Information about local AS. */
 public class LocalAS {
 
+  // TODO The endhost API does not advertise an MTU for SNAP.
+  private static final int DEFAULT_MTU = 1200;
+
   private final Type type;
   private final List<ServiceNode> controlServices;
   private final List<ServiceNode> discoveryServices;
@@ -32,7 +35,7 @@ public class LocalAS {
   private final Map<Long, Map<Integer, BorderRouter>> borderRoutersMap;
   private final List<Long> localIsdAs;
   private final boolean isCoreAs;
-  private final int localMtu;
+  private final Map<Long, Integer> localMtu;
   private final DispatcherPortRange portRange;
   private final SnapTokenSource snapTokenSource;
   private final TrcStore trcStore;
@@ -48,7 +51,7 @@ public class LocalAS {
       Type type,
       List<Long> localIsdAs,
       boolean isCoreAs,
-      int localMtu,
+      Map<Long, Integer> localMtu,
       DispatcherPortRange portRange,
       List<ServiceNode> controlServices,
       List<ServiceNode> discoveryServices,
@@ -136,11 +139,9 @@ public class LocalAS {
 
   /**
    * @return mtu
-   * @deprecated This is not available in the new endhost API
    */
-  @Deprecated
-  public int getMtu() {
-    return this.localMtu;
+  public int getMtu(long isdAs) {
+    return this.localMtu.getOrDefault(isdAs, DEFAULT_MTU);
   }
 
   public DispatcherPortRange getPortRange() {
