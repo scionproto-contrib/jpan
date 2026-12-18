@@ -171,26 +171,17 @@ TODO
 
 ## 0.9.0 - WIP
 
-- TODO Endhost API version marker: Endhost-API-Version
 - TODO What is up with path-services not being listed in SNAP discovery service
 - Handle MTU and LocalPorts in new Endhost API
-
-JPAN bug found along the way:
-- Source port 0: ScionHeaderParser.validateUDP drops packets with UDP source port 0. scionproto sends the SVC request to port 0 and the CS swaps the ports in its reply, so I send the request to port 30252 instead.
-
-JPAN also can't send to SVC addresses (the address type is hard-coded to 0), so the demo patches that header field just before sending.
 
 TODO
 - Think how to implement multi-page segment requests.
   - By default, only use first page?
   - With special policies, ask for additional pages? How do we specify that? -> Just an option in the Selector or maybe in the ScionService?
 
-
 TODO Snap 
-   - fix BR sorting by ISD, that may explain flaky results (contacting wrong BR interface)...
    - TODO Implement CS-grouping for fallback. E.g. only return one group from bootstrapper?
    - -> Problem in getFirstHop() on a server:
-       - interface IDs are not unique, so we cannot derive the firstHop IP form the interface ID
        - border routers  may use different ports for sending/receiving traffic,
          so we cannot use the underlay address.
    Solutions:
@@ -202,6 +193,8 @@ TODO Snap
 
 - Support for Endhost API version header.
   [#358](https://github.com/scionproto-contrib/jpan/pull/358)
+- UDP and SCMP checksums. Packets with checksum 0 are still accepted.
+  [#359](https://github.com/scionproto-contrib/jpan/pull/359)
 
 
 ### Changed

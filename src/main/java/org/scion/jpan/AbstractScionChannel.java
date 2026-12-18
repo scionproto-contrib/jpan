@@ -30,6 +30,7 @@ import org.scion.jpan.internal.*;
 import org.scion.jpan.internal.bootstrap.LocalAS;
 import org.scion.jpan.internal.header.ExtensionHeader;
 import org.scion.jpan.internal.header.HeaderConstants;
+import org.scion.jpan.internal.header.ScionChecksum;
 import org.scion.jpan.internal.header.ScionHeaderParser;
 import org.scion.jpan.internal.header.ScmpParser;
 import org.scion.jpan.internal.snap.SnapUnderlay;
@@ -601,7 +602,17 @@ abstract class AbstractScionChannel<C extends AbstractScionChannel<?>> implement
     return underlay.sourceAddress(path);
   }
 
+  /**
+   * Sends a complete SCION packet. This computes the UDP or SCMP checksum, so it must be called
+   * after the payload is written.
+   *
+   * @param buffer the packet, from position to limit
+   * @param path the path
+   * @return the number of bytes sent
+   * @throws IOException if sending fails
+   */
   protected int sendRaw(ByteBuffer buffer, Path path) throws IOException {
+    ScionChecksum.write(buffer);
     return underlay.send(buffer, path);
   }
 
