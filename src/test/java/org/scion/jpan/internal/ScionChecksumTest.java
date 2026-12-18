@@ -22,8 +22,6 @@ import java.nio.ByteBuffer;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.scion.jpan.ScionDatagramChannel;
 import org.scion.jpan.ScionPathAddress;
 import org.scion.jpan.ScionUtil;
@@ -46,60 +44,53 @@ class ScionChecksumTest {
     ExamplePacket.PACKET_BYTES_SERVER_E2E_PONG,
   };
 
-  @ParameterizedTest
-  @ValueSource(ints = {0, 1, 2, 3})
-  void captured_scionprotoPackets_areValid(int index) {
+  @Test
+  void capturedScionprotoPackets() {
     // These packets were sent by scionproto, so they carry a real checksum.
-    byte[] packet = CAPTURED[index];
-    assertNotEquals(0, storedChecksum(packet, 6));
-    assertNull(ScionHeaderParser.validate(ByteBuffer.wrap(packet)));
-    assertEquals(storedChecksum(packet, 6), referenceChecksum(packet, 6));
-  }
+    for (int i = 0; i < CAPTURED.length; i++) {
+      byte[] packet = CAPTURED[i].clone();
+      int stored = storedChecksum(packet, 6);
+      assertNotEquals(0, stored, "packet " + i);
+      assertNull(ScionHeaderParser.validate(ByteBuffer.wrap(packet)), "packet " + i);
+      assertEquals(stored, referenceChecksum(packet, 6), "packet " + i);
 
-  @ParameterizedTest
-  @ValueSource(ints = {0, 1, 2, 3})
-  void write_reproducesScionprotoChecksum(int index) {
-    byte[] packet = CAPTURED[index].clone();
-    int expected = storedChecksum(packet, 6);
-    int l4 = ScionHeaderParser.extractHeaderLength(ByteBuffer.wrap(packet));
-    packet[l4 + 6] = 0;
-    packet[l4 + 7] = 0;
-    ScionChecksum.write(ByteBuffer.wrap(packet));
-    assertEquals(expected, storedChecksum(packet, 6));
-  }
-
-  @Test
-  void validate_udp_modifiedPayload_fails() {
-    byte[] packet = ExamplePacket.PACKET_BYTES_SERVER_E2E_PING.clone();
-    packet[packet.length - 1] ^= 1;
-    assertChecksumFails(packet, "Invalid UDP checksum");
+      // write() reproduces scionproto's checksum.
+      int l4 = ScionHeaderParser.extractHeaderLength(ByteBuffer.wrap(packet));
+      packet[l4 + 6] = 0;
+      packet[l4 + 7] = 0;
+      ScionChecksum.write(ByteBuffer.wrap(packet));
+      assertEquals(stored, storedChecksum(packet, 6), "packet " + i);
+    }
   }
 
   @Test
-  void validate_udp_modifiedSourceAddress_fails() {
-    // The host addresses are part of the pseudo header.
-    byte[] packet = ExamplePacket.PACKET_BYTES_SERVER_E2E_PING.clone();
-    int i2 = ByteBuffer.wrap(packet).getInt(8);
+  void validate_udp_modifiedPacket() {
+    byte[] original = ExamplePacket.PACKET_BYTES_SERVER_E2E_PING;
+    int l4 = ScionHeaderParser.extractHeaderLength(ByteBuffer.wrap(original));
+    int i2 = ByteBuffer.wrap(original).getInt(8);
     int dstLen = (((i2 >>> 20) & 0x3) + 1) * 4;
-    int srcAddressPos = 12 + 16 + dstLen;
-    packet[srcAddressPos] ^= 1;
-    assertChecksumFails(packet, "Invalid UDP checksum");
-  }
 
-  @Test
-  void validate_udp_modifiedIsdAs_fails() {
-    byte[] packet = ExamplePacket.PACKET_BYTES_SERVER_E2E_PING.clone();
+    byte[] packet = original.clone();
+    packet[packet.length - 1] ^= 1;
+    assertValidationFails(packet, "Invalid UDP checksum", "payload");
+
+    // The host addresses and ISD-ASes are part of the pseudo header.
+    packet = original.clone();
+    packet[12 + 16 + dstLen] ^= 1; // first byte of the source host address
+    assertValidationFails(packet, "Invalid UDP checksum", "source address");
+
+    packet = original.clone();
     packet[12 + 8 + 7] ^= 1; // last byte of the source ISD-AS
-    assertChecksumFails(packet, "Invalid UDP checksum");
-  }
+    assertValidationFails(packet, "Invalid UDP checksum", "source ISD-AS");
 
-  @Test
-  void validate_udp_modifiedPath_succeeds() {
+    packet = original.clone();
+    ByteBuffer.wrap(packet).putShort(l4 + 4, (short) (packet.length - l4 + 1));
+    assertValidationFails(packet, "Invalid UDP length", "UDP length");
+
     // The path is not part of the checksum: routers update it on the way.
-    byte[] packet = ExamplePacket.PACKET_BYTES_SERVER_E2E_PING.clone();
-    int l4 = ScionHeaderParser.extractHeaderLength(ByteBuffer.wrap(packet));
+    packet = original.clone();
     packet[l4 - 1] ^= 1; // last byte of the last hop field's MAC
-    assertNull(ScionHeaderParser.validate(ByteBuffer.wrap(packet)));
+    assertNull(ScionHeaderParser.validate(ByteBuffer.wrap(packet)), "path");
   }
 
   @Test
@@ -110,37 +101,6 @@ class ScionChecksumTest {
     int l4 = ScionHeaderParser.extractHeaderLength(ByteBuffer.wrap(packet));
     packet[l4 + 6] = 0;
     packet[l4 + 7] = 0;
-    assertNull(ScionHeaderParser.validate(ByteBuffer.wrap(packet)));
-  }
-
-  @Test
-  void validate_udp_invalidLength_fails() {
-    byte[] packet = ExamplePacket.PACKET_BYTES_SERVER_E2E_PING.clone();
-    int l4 = ScionHeaderParser.extractHeaderLength(ByteBuffer.wrap(packet));
-    ByteBuffer.wrap(packet).putShort(l4 + 4, (short) (packet.length - l4 + 1));
-    assertChecksumFails(packet, "Invalid UDP length");
-  }
-
-  @Test
-  void udp_writtenLikeChannel_matchesReference() {
-    byte[] payload = "Hello checksum!".getBytes(); // odd length
-    ByteBuffer buffer = ByteBuffer.allocate(1000);
-    ScionHeaderParser.write(
-        buffer,
-        payload.length + 8,
-        0,
-        ScionUtil.parseIA("1-ff00:0:110"),
-        new byte[] {127, 0, 0, 1},
-        ScionUtil.parseIA("2-ff00:0:210"),
-        new byte[] {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
-        HeaderConstants.HdrTypes.UDP.code(),
-        0);
-    ScionHeaderParser.writeUdpOverlayHeader(buffer, payload.length, 12345, 23456);
-    buffer.put(payload);
-    byte[] packet = writeChecksum(buffer);
-
-    assertNotEquals(0, storedChecksum(packet, 6));
-    assertEquals(referenceChecksum(packet, 6), storedChecksum(packet, 6));
     assertNull(ScionHeaderParser.validate(ByteBuffer.wrap(packet)));
   }
 
@@ -166,7 +126,7 @@ class ScionChecksumTest {
     assertNull(ScionHeaderParser.validate(ByteBuffer.wrap(packet)));
 
     packet[packet.length - 1] ^= 1;
-    assertChecksumFails(packet, "Invalid SCMP checksum");
+    assertValidationFails(packet, "Invalid SCMP checksum", "SCMP payload");
   }
 
   @Test
@@ -190,7 +150,7 @@ class ScionChecksumTest {
     try (ScionDatagramChannel channel = ScionDatagramChannel.open(null, mock)) {
       channel.bind(new InetSocketAddress("127.0.0.1", 12345));
       ScionPathAddress from = channel.receive(ByteBuffer.allocate(100));
-      channel.send(ByteBuffer.wrap("pong".getBytes()), from.getPath());
+      channel.send(ByteBuffer.wrap("pong!".getBytes()) /* odd length */, from.getPath());
     }
     byte[] packet = sent.get();
     assertNotNull(packet);
@@ -207,10 +167,10 @@ class ScionChecksumTest {
     return packet;
   }
 
-  private static void assertChecksumFails(byte[] packet, String expected) {
+  private static void assertValidationFails(byte[] packet, String expected, String modified) {
     String result = ScionHeaderParser.validate(ByteBuffer.wrap(packet));
-    assertNotNull(result);
-    assertTrue(result.contains(expected), result);
+    assertNotNull(result, modified);
+    assertTrue(result.contains(expected), modified + ": " + result);
   }
 
   private static int storedChecksum(byte[] packet, int checksumOffset) {
