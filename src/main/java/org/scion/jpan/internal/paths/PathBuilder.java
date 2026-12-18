@@ -87,7 +87,7 @@ public class PathBuilder {
     if (srcIsdAs == dstIsdAs) {
       // case A: same AS, return empty path
       PathMetadata.Builder path = PathMetadata.newBuilder();
-      path.setMtu(localAS.getMtu());
+      path.setMtu(localAS.getMtu(srcIsdAs));
       path.setExpiration(Long.MAX_VALUE);
       path.setSrcIsdAs(srcIsdAs);
       path.setDstIsdAs(dstIsdAs);
@@ -174,7 +174,7 @@ public class PathBuilder {
     if (srcIsdAs == dstIsdAs) {
       // same AS, return empty path
       PathMetadata.Builder path = PathMetadata.newBuilder();
-      path.setMtu(localAS.getMtu());
+      path.setMtu(localAS.getMtu(srcIsdAs));
       path.setExpiration(Long.MAX_VALUE);
       // srcIsdAs == dstIsdAs!
       path.setSrcIsdAs(dstIsdAs);

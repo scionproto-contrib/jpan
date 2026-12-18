@@ -37,7 +37,7 @@ public class LocalAsFromDaemon {
         LocalAS.Type.DAEMON,
         Collections.singletonList(as.getIsdAs()),
         as.getCore(),
-        as.getMtu(),
+        Collections.singletonMap(as.getIsdAs(), as.getMtu()),
         readLocalPortRange(daemonService),
         null,
         null,

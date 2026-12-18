@@ -332,7 +332,7 @@ class ScmpSenderTest {
 
   private Path getPathToLocalAS(InetSocketAddress address) {
     ScionService service = Scion.defaultService();
-    long dstIA = service.getLocalIsdAs();
+    long dstIA = service.getLocalIsdAsList().iterator().next();
     // Service address
     List<Path> paths = service.getPaths(dstIA, address);
     return paths.get(0);

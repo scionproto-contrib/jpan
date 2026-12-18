@@ -48,7 +48,7 @@ public class ScionServiceExtensionTest {
           Type.E_API_UDP,
           localIsdAs,
           isCoreAs,
-          1024,
+          Collections.emptyMap(),
           DispatcherPortRange.createAll(),
           Collections.emptyList(),
           Collections.emptyList(),
