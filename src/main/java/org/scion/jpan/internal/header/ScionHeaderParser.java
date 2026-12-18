@@ -490,10 +490,7 @@ public class ScionHeaderParser {
     int l4Start = data.position();
     // get ports from UDP overlay
     data.getShort(); // src port may be 0, e.g. for SVC requests...?
-    int dstPort = Short.toUnsignedInt(data.getShort());
-    if (dstPort == 0) {
-      return PRE + "Invalid destination port: " + dstPort; // can this happen?
-    }
+    data.getShort(); // dst port.
     int udpLength = Short.toUnsignedInt(data.getShort());
     if (udpLength < 8 || udpLength > payLoadLen) {
       return PRE + "Invalid UDP length: " + udpLength + ", payload length: " + payLoadLen;

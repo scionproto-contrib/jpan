@@ -265,18 +265,35 @@ class ScionHeaderParserTest {
     packet[udpPos + 1] = 0;
     // The port is part of the checksum.
     ScionChecksum.write(ByteBuffer.wrap(packet));
-    ByteBuffer buffer = ByteBuffer.wrap(packet);
-    assertNull(ScionHeaderParser.validate(buffer));
-    assertEquals(0, buffer.position());
+    assertValidationSucceeds(packet);
   }
 
   @Test
-  void validate_udpDstPortZero() {
+  void validate_udpLength() {
     byte[] packet = packetBytes.clone();
     int udpPos = ScionHeaderParser.extractHeaderLength(ByteBuffer.wrap(packet));
-    packet[udpPos + 2] = 0;
-    packet[udpPos + 3] = 0;
-    assertValidationFails(packet, "Invalid destination port: 0");
+    packet[udpPos + 4] = 0;
+    packet[udpPos + 5] = 0;
+    ScionChecksum.write(ByteBuffer.wrap(packet));
+    assertValidationFails(packet, "Invalid UDP length: 0");
+  }
+
+  @Test
+  void validate_udpChecksum0_passes() {
+    byte[] packet = packetBytes.clone();
+    int udpPos = ScionHeaderParser.extractHeaderLength(ByteBuffer.wrap(packet));
+    packet[udpPos + 6] = 0;
+    packet[udpPos + 7] = 0;
+    assertValidationSucceeds(packet);
+  }
+
+  @Test
+  void validate_udpChecksum0() {
+    byte[] packet = packetBytes.clone();
+    int udpPos = ScionHeaderParser.extractHeaderLength(ByteBuffer.wrap(packet));
+    packet[udpPos + 2] = 1;
+    packet[udpPos + 3] = 1;
+    assertValidationFails(packet, "Invalid UDP checksum");
   }
 
   private static void assertValidationFails(byte[] packet, String expectedMessage) {
@@ -284,6 +301,13 @@ class ScionHeaderParserTest {
     String result = ScionHeaderParser.validate(buffer);
     assertNotNull(result);
     assertTrue(result.contains(expectedMessage), result);
+    assertEquals(0, buffer.position());
+  }
+
+  private static void assertValidationSucceeds(byte[] packet) {
+    ByteBuffer buffer = ByteBuffer.wrap(packet);
+    String result = ScionHeaderParser.validate(buffer);
+    assertNull(result);
     assertEquals(0, buffer.position());
   }
 
