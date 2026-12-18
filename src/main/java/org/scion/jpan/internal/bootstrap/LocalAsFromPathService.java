@@ -76,9 +76,6 @@ public class LocalAsFromPathService {
       }
     }
 
-    // TODO port ranges
-    // TODO get API version
-
     if (localASList.isEmpty()) {
       throw new ScionRuntimeException(
           "No usable underlay: endhost API "
@@ -181,7 +178,7 @@ public class LocalAsFromPathService {
       SnapTokenSource tokenSource,
       TrcStore trcStore) {
     Map<Long, Integer> mtu = new HashMap<>();
-    udp.getLocalAsesList().stream().forEach(x -> mtu.put(x.getIsdAs(), x.getMtu()));
+    udp.getLocalAsesList().forEach(x -> mtu.put(x.getIsdAs(), x.getMtu()));
     return newLocalAS(
         LocalAS.Type.E_API_UDP,
         getUdpIsdAsList(udp),
@@ -258,6 +255,7 @@ public class LocalAsFromPathService {
             r.getAddress(),
             r.getInterfacesList());
       }
+      Underlays.Router.PortRange p = r.hasDirectPorts() ? r.getDirectPorts() : null;
       LocalAS.BorderRouter br = new LocalAS.BorderRouter(r.getAddress(), r.getIsdAs());
       for (Integer i : r.getInterfacesList()) {
         br.addInterface(i);
